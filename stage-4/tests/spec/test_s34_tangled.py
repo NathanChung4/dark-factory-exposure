@@ -4,6 +4,7 @@ What is asked of the hardest fleets is D33 and D35 to D38, and of the starting p
 300 deployments run 30 packages each, 100 packages have 30 releases each, there are 600
 advisories, and every release requires others of its block of 30, up to the ten allowed. One
 upgrade then moves many packages, or cannot be made at all."""
+import itertools
 import random
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +22,7 @@ DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
 AIM = 0.6       # seconds for a plan at full volume (D33)
 ALONE = 0.75    # seconds for a plan of the slowest kinds of fleet, with no other request (D37)
-READ = 0.3      # seconds for a read while a plan is worked out (D36)
+READ = 0.5      # seconds for a read while a plan is worked out (D36 as amended in stage 4)
 
 
 def near(n, under, over):
@@ -328,20 +329,51 @@ def test_dense_requirements_on_many_deployments(svc, count, seed):
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
 
 
-# The summary of now, of a past day, and of a past day as it was known then (stage 4).
-WHEN = ({}, {"as_of": 0}, {"as_of": 0, "known": 0})
+# What fifty readers ask for beside a plan. Each is called with the number of the read.
+LAST = 60                   # the day all deployments are scanned again; the pairs lie before it
+PAIRS = [(n * 7 % 50, n * 7 % 50 + 1 + n * 11 % (LAST - 1 - n * 7 % 50)) for n in range(50)]
+assert len(set(PAIRS)) == 50 and max(known for _, known in PAIRS) < LAST
+FRESH = [(a, k) for k in range(LAST) for a in range(k + 1) if (a, k) not in {(0, 0), *PAIRS}]
+random.Random("fresh pairs").shuffle(FRESH)
 
 
-def reads(url, least, until=None, when=WHEN[0]):
+def a_summary(**when):
+    return lambda readers, n: readers.summary(**when)
+
+
+def a_pair(readers, n):
+    """The summaries of fifty different pairs of days, over and over."""
+    as_of, known = PAIRS[n % 50]
+    readers.summary(as_of=as_of, known=known)
+
+
+def a_fresh_pair(readers, n):
+    """Pairs of days nobody asked for yet, so that no kept answer helps; each fifth read is a
+    page of exposures."""
+    as_of, known = FRESH[n % len(FRESH)]
+    if n % 5 == 4:
+        ok(readers.get("/exposures", OPS, as_of=as_of, known=known, limit=100))
+    else:
+        readers.summary(as_of=as_of, known=known)
+
+
+EARLY = {"now": a_summary(), "day 0": a_summary(as_of=0),
+         "day 0 as known then": a_summary(as_of=0, known=0)}
+LATER = {"50 different pairs": a_pair, "pairs not asked before": a_fresh_pair}
+
+
+def reads(url, least, until=None, ask=EARLY["now"], count=None):
     """The slowest of fifty reads kept in flight for `least` seconds and until `until` is done."""
     readers = Service(url)                      # connections of their own, beside the plan's
     end = time.perf_counter() + least
+    count = count or itertools.count()
 
     def reader():
         slowest = 0
         while time.perf_counter() < end or (until and not until.done()):
+            n = next(count)
             began = time.perf_counter()
-            readers.summary(**when)                   # each also held to the 1 s of §2
+            ask(readers, n)                           # each also held to the 1 s of §2
             slowest = max(slowest, time.perf_counter() - began)
         return slowest
     try:
@@ -350,29 +382,40 @@ def reads(url, least, until=None, when=WHEN[0]):
         readers.close()
 
 
-def plan_among_reads(svc, day, slots, when=WHEN[0]):
+def plan_among_reads(svc, day, slots, ask=EARLY["now"]):
     """(seconds of a plan with fifty reads in flight, the slowest read then, the slowest alone)"""
-    alone = reads(svc.base_url, 0.5, when=when)
+    count = itertools.count()
+    alone = reads(svc.base_url, 0.5, ask=ask, count=count)
     with ThreadPoolExecutor(1) as pool:
         plan = pool.submit(lambda: time.sleep(0.1) or svc.timed_plan(day, slots))
-        during = reads(svc.base_url, 0.5, plan, when)
+        during = reads(svc.base_url, 0.5, plan, ask, count)
         return plan.result()[1], during, alone
 
 
 def judge_times(svc, what, slowest, day, slots):
     """The two limits for a plan, and the one for reads during it, as D36 and D37 set them, with
-    reads of each kind in `WHEN` beside a plan of its own."""
-    took = []
-    for n, when in enumerate(WHEN):
-        took.append(plan_among_reads(svc, day + n, slots, when))
-        REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads of {when or 'now'} in "
-                      f"flight {took[n][0]:.3f} s, the slowest read {took[n][1]:.3f} s, without a "
-                      f"plan {took[n][2]:.3f} s")
-    for when, (loaded, during, alone) in zip(WHEN, took):
-        assert loaded < LIMIT, (f"a plan took {loaded:.2f} s among reads of {when or 'now'}, the "
-                                f"limit is {LIMIT} s")
+    reads of each kind beside a plan of its own."""
+    took = {}
+
+    def measure(kinds, day):
+        for n, (kind, ask) in enumerate(kinds.items()):
+            loaded, during, alone = took[kind] = plan_among_reads(svc, day + n, slots, ask)
+            REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads in flight "
+                          f"({kind}) {loaded:.3f} s, the slowest read {during:.3f} s, without a "
+                          f"plan {alone:.3f} s")
+    measure(EARLY, day)
+    # fifty pairs need days to choose from; every team stays heard of, and nothing closes
+    together([lambda d=d: ok(svc.post(f"/deployments/{d}/scans", SCANNER, {
+        "day": LAST, "packages": svc.deployment(d)["packages"]})) for d in DEPLOYMENTS], width=8)
+    later = svc.timed_plan(LAST, slots)[1]
+    REPORT.append(f"{what} plan on day {LAST}, no reads {later:.3f} s")
+    slowest = max(slowest, later)
+    measure(LATER, LAST + 1)
+    for kind, (loaded, during, alone) in took.items():
+        assert loaded < LIMIT, (f"a plan took {loaded:.2f} s among reads of {kind}, the limit is "
+                                f"{LIMIT} s")
         # fifty threads of this client add a delay of their own, which `alone` shows
-        assert during <= READ + alone, f"a read of {when or 'now'} waited {during:.2f} s for a plan"
+        assert during <= READ + alone, f"a read of {kind} waited {during:.2f} s for a plan"
     assert slowest <= ALONE, f"a plan took {slowest:.2f} s, D37 allows {ALONE} s"
 
 
