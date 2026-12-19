@@ -267,7 +267,8 @@ def test_a_bad_reset_changes_nothing(settled, body):
 
 
 @pytest.mark.parametrize("raw", ["", "{", "nonsense", json.dumps(fleet())[:-1],
-                                 json.dumps(fleet())[:-1] + ', "ops_token": "again"}'])
+                                 json.dumps(fleet())[:-1] + ', "ops_token": "again"}'],
+                         ids=["empty", "brace", "word", "cut-short", "member-twice"])
 def test_a_reset_that_is_not_json(settled, raw):
     before = everything(settled)
     refused(settled.send("POST", "/_test/reset", raw=raw), 422, "validation_failed")
