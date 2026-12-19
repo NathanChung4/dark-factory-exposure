@@ -69,6 +69,15 @@ func (d *Deployment) nextAvailable(day int64) int64 {
 	return next
 }
 
+// weight is that of the exposures the deployment has to the package.
+func (m *member) weight() float64 {
+	var sum float64
+	for i := range m.move.held.all() {
+		sum += m.state.weights[i]
+	}
+	return sum * float64(m.d.Criticality)
+}
+
 // closingValue is the weight per unit of criticality that the move saves over
 // the days it would otherwise wait, counting the days past a fix-by day.
 func (m *member) closingValue(target int, day int64) float64 {

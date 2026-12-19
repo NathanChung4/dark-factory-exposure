@@ -76,13 +76,14 @@ func expectedWeight(a *Advisory, day int64, delay float64) float64 {
 
 // packageState is what the planner knows about one package.
 type packageState struct {
-	releases   []Release   // oldest first
-	advisories []*Advisory // by id
-	weights    []float64   // expected weight of each advisory
-	cover      []bitset    // per release, the advisories containing it
-	risk       []float64   // per release, the summed weight of those
-	needs      [][]need    // per release, what it asks of other packages
-	kinds      []kind      // per release, what tells it apart to a requirement
+	releases   []Release         // oldest first
+	advisories []*Advisory       // by id
+	weights    []float64         // expected weight of each advisory
+	cover      []bitset          // per release, the advisories containing it
+	risk       []float64         // per release, the summed weight of those
+	needs      [][]need          // per release, what it asks of other packages
+	kinds      []kind            // per release, what tells it apart to a requirement
+	requires   []version.Package // that some release requires
 	moves      map[string]*move
 }
 
@@ -142,6 +143,9 @@ func link(catalog map[version.Package]*packageState) {
 					bounds[asked.Package] = append(bounds[asked.Package], n.lo, n.hi)
 				}
 				p.needs[i] = append(p.needs[i], n)
+				if !slices.Contains(p.requires, n.pkg) {
+					p.requires = append(p.requires, n.pkg)
+				}
 			}
 		}
 	}

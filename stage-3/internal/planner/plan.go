@@ -3,6 +3,7 @@ package planner
 import (
 	"cmp"
 	"container/heap"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,11 +33,14 @@ type unit struct {
 	a       assignment
 	members []*member // per variable; nil when nothing newer is released
 	reach   []reach   // the offers that could move something here
+	joined  int       // slots taken that it could join
 }
 
 type reach struct {
-	o *offer
-	i int // the unit's place among the offer's units
+	o    *offer
+	i    int    // the unit's place among the offer's units
+	near bitset // the variables whose moves bear on what the offer gains here
+	only int    // the variable of the offer's one pick, or -1 if it has several
 }
 
 // pick is a package and the release an offer moves it to.
@@ -57,6 +61,10 @@ type offer struct {
 	at    int     // place in the heap, -1 outside it
 }
 
+// negligible is what rounding can leave of an offer's value once every gain in
+// it has gone.
+const negligible = 1e-6
+
 // board is the state of one plan being made.
 type board struct {
 	day         int64
@@ -74,10 +82,10 @@ type board struct {
 
 // attempt is what a search for a closing set depends on.
 type attempt struct {
-	shape        *shape
-	at           int
-	moved, taken int
-	deploymentID string // set once the unit has moves of its own
+	shape  *shape
+	at     int
+	moves  string
+	joined int
 }
 
 func newBoard(in *Input) *board {
@@ -134,11 +142,27 @@ func (b *board) seat(in *Input, shapes *shapes) {
 	}
 }
 
+// sharedSets bounds the sets offered to every deployment. Each is priced on all
+// that can use part of it, so their number is what a plan's time grows with.
+// Beyond it a set is still found when the plan is completed.
+const sharedSets = 200
+
+// wanted is a set of several upgrades that some deployment needs to close an
+// exposure.
+type wanted struct {
+	name   string
+	picks  []pick
+	u      *unit   // the first that wants it
+	weight float64 // of the exposures it would close, over all that want it
+}
+
 // propose makes the offers: for each package of each deployment the release to
 // prefer if it can move alone, and where that closes nothing for a package that
 // is exposed, the smallest set of upgrades that does.
 func (b *board) propose() {
 	alone := newLedger(1 << 30) // nothing taken, room for any set
+	var sets []*wanted
+	named := map[string]*wanted{}
 	for _, u := range b.units {
 		for i, m := range u.members {
 			if m == nil {
@@ -154,15 +178,32 @@ func (b *board) propose() {
 			}
 			if v.sets == nil {
 				fresh := newAssignment(u.a.shape)
-				set, _ := smallestSet(&fresh, u.d.ID, alone, i, v.closes)
+				set, _ := smallestSet(&fresh, alone, i, v.closes)
 				v.sets = [][]step{set}
 			}
 			for _, set := range v.sets {
-				if len(set) > 0 {
-					b.offer(u, b.picks(u.a.shape, set))
+				switch picks := b.picks(u.a.shape, set); {
+				case len(picks) == 0:
+				case len(picks) == 1 || picks[0].pkg.Ecosystem == version.Plain:
+					b.offer(u, picks)
+				default:
+					name := offerName(u, picks)
+					w := named[name]
+					if w == nil {
+						w = &wanted{name: name, picks: picks, u: u}
+						named[name] = w
+						sets = append(sets, w)
+					}
+					w.weight += m.weight()
 				}
 			}
 		}
+	}
+	slices.SortFunc(sets, func(a, b *wanted) int {
+		return cmp.Or(cmp.Compare(b.weight, a.weight), cmp.Compare(a.name, b.name))
+	})
+	for _, w := range sets[:min(len(sets), sharedSets)] {
+		b.offer(w.u, w.picks)
 	}
 }
 
@@ -182,21 +223,12 @@ func (b *board) picks(s *shape, set []step) []pick {
 // of its picks is offered on its own too, to be ridden once its slot is taken.
 func (b *board) offer(u *unit, picks []pick) {
 	shared := picks[0].pkg.Ecosystem != version.Plain
-	var name strings.Builder
-	if !shared {
-		name.WriteString(u.d.ID)
-	}
-	for _, p := range picks {
-		for _, part := range []string{string(p.pkg.Ecosystem), p.pkg.Name, strconv.Itoa(p.to)} {
-			name.WriteByte(0)
-			name.WriteString(part)
-		}
-	}
-	if _, ok := b.known[name.String()]; ok {
+	name := offerName(u, picks)
+	if _, ok := b.known[name]; ok {
 		return
 	}
 	o := &offer{picks: picks, at: -1}
-	b.known[name.String()] = o
+	b.known[name] = o
 	if !shared {
 		b.reach(o, u)
 		return
@@ -216,8 +248,35 @@ func (b *board) offer(u *unit, picks []pick) {
 	}
 }
 
+// offerName tells offers apart: a plain one is also its deployment's.
+func offerName(u *unit, picks []pick) string {
+	var name strings.Builder
+	if picks[0].pkg.Ecosystem == version.Plain {
+		name.WriteString(u.d.ID)
+	}
+	for _, p := range picks {
+		for _, part := range []string{string(p.pkg.Ecosystem), p.pkg.Name, strconv.Itoa(p.to)} {
+			name.WriteByte(0)
+			name.WriteString(part)
+		}
+	}
+	return name.String()
+}
+
 func (b *board) reach(o *offer, u *unit) {
-	u.reach = append(u.reach, reach{o, len(o.units)})
+	near := newBitset(len(u.a.shape.vars))
+	for _, p := range o.picks {
+		if at, runs := u.a.shape.local[p.pkg]; runs {
+			for i, word := range u.a.shape.near[at] {
+				near[i] |= word
+			}
+		}
+	}
+	only := -1
+	if len(o.picks) == 1 {
+		only = u.a.shape.local[o.picks[0].pkg] // every unit of such an offer runs it
+	}
+	u.reach = append(u.reach, reach{o, len(o.units), near, only})
 	o.units = append(o.units, u)
 }
 
@@ -236,7 +295,7 @@ func (b *board) apply(o *offer, u *unit) float64 {
 	// Leave out what rule 3 would not allow with the rest.
 	for len(a.moved) > base {
 		remove := -1
-		a.flaws(func(f flaw) bool {
+		a.flaws(base, func(f flaw) bool {
 			remove = f.holder
 			if !slices.Contains(a.moved[base:], remove) {
 				remove = f.required
@@ -255,7 +314,7 @@ func (b *board) apply(o *offer, u *unit) float64 {
 		gain := b.gain(u.members[at], to)
 		if gain <= 0 && len(a.moved)-base > 1 {
 			a.drop(at)
-			if a.valid() {
+			if a.valid(base) {
 				continue
 			}
 			a.set(at, to)
@@ -275,25 +334,47 @@ func (b *board) gainOf(o *offer, u *unit) float64 {
 	return max(0, gain)
 }
 
+// regain is what the reached offer would gain on the unit now.
+func (b *board) regain(r *reach, u *unit) float64 {
+	if r.only < 0 {
+		return b.gainOf(r.o, u)
+	}
+	return b.gainAlone(u, r.only, r.o.picks[0].to)
+}
+
+// gainAlone is what one upgrade gains: its worth wherever rule 3 allows it.
+func (b *board) gainAlone(u *unit, at, to int) float64 {
+	m := u.members[at]
+	if u.a.to[at] >= 0 || m == nil || to < m.move.next || !u.a.allows(at, to) {
+		return 0
+	}
+	return b.gain(m, to)
+}
+
 // value works the offer out afresh and puts it where it belongs in the heap.
 func (b *board) value(o *offer) {
 	o.gains = make([]float64, len(o.units))
 	for i, u := range o.units {
-		o.gains[i] = b.gainOf(o, u)
+		if len(o.picks) == 1 {
+			o.gains[i] = b.gainAlone(u, u.a.shape.local[o.picks[0].pkg], o.picks[0].to)
+		} else {
+			o.gains[i] = b.gainOf(o, u)
+		}
 	}
-	b.total(o)
-}
-
-func (b *board) total(o *offer) {
 	o.value = 0
 	for _, gain := range o.gains {
 		o.value += gain
 	}
+	b.place(o)
+}
+
+// place works out the offer's cost and puts it where it belongs in the heap.
+func (b *board) place(o *offer) {
 	o.cost = 0
 	for _, p := range o.picks {
-		if !b.ledger.taken[b.slot(o.units[0], p)] {
-			o.cost++
-		}
+		// The unit need not run the package: an offer of several picks
+		// reaches units that can use only some of them.
+		o.cost += b.ledger.cost(o.units[0].d.ID, p.pkg, b.catalog[p.pkg], p.to)
 	}
 	switch {
 	case o.at >= 0:
@@ -301,13 +382,6 @@ func (b *board) total(o *offer) {
 	case o.value > 0:
 		heap.Push(&b.offers, o)
 	}
-}
-
-// slot is what the pick takes on the unit; a shared one takes the same on any.
-// The unit need not run the package: an offer of several picks reaches units
-// that can use only some of them.
-func (b *board) slot(u *unit, p pick) slot {
-	return slotOf(u.d.ID, p.pkg, b.catalog[p.pkg].releases[p.to].Version)
 }
 
 // fill takes offers, best first, while any can be had. One that costs more than
@@ -319,31 +393,35 @@ func (b *board) fill() {
 			continue
 		}
 		var changed []*unit
+		var from []int
 		for i, u := range o.units {
 			if o.gains[i] > 0 {
 				base := len(u.a.moved)
 				b.apply(o, u)
 				if len(u.a.moved) > base {
 					changed = append(changed, u)
+					from = append(from, base)
 				}
 			}
 		}
-		b.settle(changed, 0)
+		b.settle(changed, from)
 	}
 }
 
 // settle records the slots the units' new moves take and revalues the offers
 // that those moves or slots change. New moves are those after the first from
-// of each unit's, or all of them when from is unknown.
-func (b *board) settle(changed []*unit, from int) {
+// of each unit's.
+func (b *board) settle(changed []*unit, from []int) {
 	var taken []pick
-	for _, u := range changed {
-		for _, at := range u.a.moved[from:] {
+	for i, u := range changed {
+		for _, at := range u.a.moved[from[i]:] {
 			p := pick{u.a.shape.vars[at].pkg, u.a.to[at]}
-			if s := b.slot(u, p); !b.ledger.taken[s] {
-				b.ledger.taken[s] = true
+			if b.ledger.take(u.d.ID, p.pkg, b.catalog[p.pkg], p.to) {
 				if p.pkg.Ecosystem != version.Plain {
 					taken = append(taken, p)
+					for _, other := range b.running[p.pkg] {
+						other.joined++
+					}
 					b.offer(u, []pick{p}) // for others to ride
 				}
 			}
@@ -357,11 +435,21 @@ func (b *board) settle(changed []*unit, from int) {
 			stale = append(stale, o)
 		}
 	}
-	for _, u := range changed {
+	for i, u := range changed {
+		moved := newBitset(len(u.a.shape.vars))
+		for _, at := range u.a.moved[from[i]:] {
+			moved.add(at)
+		}
 		for _, r := range u.reach {
-			if r.i < len(r.o.gains) {
-				r.o.gains[r.i] = b.gainOf(r.o, u)
-				mark(r.o)
+			if r.i < len(r.o.gains) && r.near.meets(moved) {
+				if gain := b.regain(&r, u); gain != r.o.gains[r.i] {
+					r.o.value += gain - r.o.gains[r.i]
+					r.o.gains[r.i] = gain
+					if math.Abs(r.o.value) < negligible {
+						r.o.value = 0
+					}
+					mark(r.o)
+				}
 			}
 		}
 	}
@@ -375,7 +463,7 @@ func (b *board) settle(changed []*unit, from int) {
 		if o.gains == nil {
 			b.value(o)
 		} else {
-			b.total(o)
+			b.place(o)
 		}
 	}
 }
@@ -395,11 +483,7 @@ func (b *board) complete() bool {
 			if m == nil || !u.a.shape.vars[at].exposed() || u.a.to[at] >= 0 {
 				continue
 			}
-			var weight float64
-			for i := range m.move.held.all() {
-				weight += m.state.weights[i]
-			}
-			wants = append(wants, want{u, at, weight * float64(u.d.Criticality)})
+			wants = append(wants, want{u, at, m.weight()})
 		}
 	}
 	slices.SortStableFunc(wants, func(a, b want) int { return cmp.Compare(b.weight, a.weight) })
@@ -410,14 +494,13 @@ func (b *board) complete() bool {
 		if u.a.to[w.at] >= 0 {
 			continue
 		}
-		key := attempt{u.a.shape, w.at, len(u.a.moved), len(b.ledger.taken), ""}
-		if len(u.a.moved) > 0 {
-			key.deploymentID = u.d.ID
-		}
+		// What a search finds depends on the deployment only through the
+		// moves it has, and a failure stands until there is another slot to join.
+		key := attempt{u.a.shape, w.at, u.a.describe(), u.joined}
 		if b.failed[key] {
 			continue
 		}
-		set, ok := smallestSet(&u.a, u.d.ID, b.ledger, w.at, u.a.shape.vars[w.at].closes)
+		set, ok := smallestSet(&u.a, b.ledger, w.at, u.a.shape.vars[w.at].closes)
 		if !ok {
 			b.failed[key] = true
 			continue
@@ -426,7 +509,7 @@ func (b *board) complete() bool {
 		for _, s := range set {
 			u.a.set(s.at, s.to)
 		}
-		b.settle([]*unit{u}, base)
+		b.settle([]*unit{u}, []int{base})
 		made = true
 	}
 	return made

@@ -3,8 +3,10 @@ package planner
 import (
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"exposure/internal/version"
 )
@@ -307,6 +309,55 @@ func TestPlansKeepRequirementsAndLeaveNoSetBehind(t *testing.T) {
 	}
 }
 
+// The set search itself, with and without upgrades the plan already holds, must
+// find a set exactly as small as the smallest of all sets.
+func TestTheSmallestSetIsTheSmallest(t *testing.T) {
+	rounds := 30000
+	if raceDetector {
+		rounds = 2000
+	}
+	sizes := map[int]int{}
+	for seed := range rounds {
+		r := rand.New(rand.NewPCG(uint64(seed), 11))
+		in := tangle(r)
+		judge := referee{in}
+		shapes := newShapes(newCatalog(&in))
+		for _, e := range in.Exposures {
+			d := in.Deployments[slices.IndexFunc(in.Deployments, func(d Deployment) bool { return d.ID == e.DeploymentID })]
+			a := newAssignment(shapes.of(d.Packages))
+			l, has, used := newLedger(in.Slots), map[version.Package]version.Version{}, taken{}
+			// Sometimes the plan already holds an upgrade of the deployment.
+			if at := r.IntN(len(a.shape.vars)); r.IntN(2) == 0 && a.shape.vars[at].state != nil && l.left() > 0 {
+				v := &a.shape.vars[at]
+				for to := v.move.next; to < len(v.state.releases); to++ {
+					if !v.state.releases[to].Yanked && a.allows(at, to) {
+						a.set(at, to)
+						l.take(d.ID, v.pkg, v.state, to)
+						has[v.pkg] = v.state.releases[to].Version
+						used[slotName(d.ID, v.pkg, v.state.releases[to].Version)] = true
+						break
+					}
+				}
+			}
+			at := a.shape.local[e.Package]
+			if a.to[at] >= 0 {
+				continue
+			}
+			ranges := judge.advisory(e.AdvisoryID).Ranges
+			set, _ := smallestSet(&a, l, at, func(to int) bool {
+				return !version.Inside(a.shape.vars[at].state.releases[to].Version, ranges)
+			})
+			want := judge.smallest(d, has, used, e)
+			if len(set) != want {
+				t.Fatalf("seed %d: a set of %d upgrades of %s closes %s, found %d\nholding %v\n%s",
+					seed, want, d.ID, e.AdvisoryID, len(set), has, judge.describe())
+			}
+			sizes[want]++
+		}
+	}
+	t.Logf("sets by size: %v", sizes)
+}
+
 // chained is a deployment whose packages each require the next one up to the
 // release they are at, so that closing the last moves them all.
 func chained(length int, slots int64) Input {
@@ -366,6 +417,60 @@ func TestTheSpecificationsExample(t *testing.T) {
 		slices.SortFunc(got, func(a, b Upgrade) int { return a.Package.Compare(b.Package) })
 		if !slices.EqualFunc(got, want, func(a, b Upgrade) bool { return a.Package == b.Package && a.Version.Compare(b.Version) == 0 }) {
 			t.Errorf("%s: %v, want %v", name, got, want)
+		}
+	}
+}
+
+// linked is fullVolume with every release requiring the packages that follow
+// its own, within a window of releases around its own, on deployments that run
+// one release number throughout: closing anything moves its neighbours too.
+func linked(ecosystem version.Ecosystem, packages, width, below, above int) Input {
+	in := fullVolume(ecosystem, packages)
+	named := func(i int) version.Package {
+		return version.Package{Ecosystem: ecosystem, Name: fmt.Sprintf("p%d", i)}
+	}
+	for i := range packages {
+		list := in.Releases[named(i)]
+		for n := range list {
+			low, high := list[max(n-below, 0)].Version, list[min(n+above, len(list)-1)].Version
+			for next := i + 1; next <= i+width && next < packages; next++ {
+				list[n].Requires = append(list[n].Requires,
+					Requirement{named(next), version.Range{Introduced: &low, Fixed: &high}})
+			}
+		}
+	}
+	for i := range in.Deployments {
+		for pkg := range in.Deployments[i].Packages {
+			list := in.Releases[pkg]
+			in.Deployments[i].Packages[pkg] = list[i*7%len(list)].Version
+		}
+	}
+	in.Exposures = opened(in)
+	return in
+}
+
+// The specification allows a request a second. With one requirement a release a
+// plan takes about 300 ms or less; with up to ten on every release of every
+// package, about half a second. The limit leaves room for a loaded machine.
+func TestFullVolumeWithRequirementsIsFast(t *testing.T) {
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	for _, shape := range []struct{ width, below, above int }{
+		{1, 2, 3}, {1, 30, 2}, {3, 2, 3}, {10, 2, 3}, {10, 8, 9},
+	} {
+		for _, ecosystem := range []version.Ecosystem{version.Plain, version.Wren} {
+			for _, packages := range []int{30, 100} {
+				in := linked(ecosystem, packages, shape.width, shape.below, shape.above)
+				for name, policy := range map[string]func(Input) []Upgrade{"Plan": Plan, "StartingPolicy": StartingPolicy} {
+					started := time.Now()
+					got := policy(in)
+					took := time.Since(started)
+					t.Logf("%s %v, %s, %d packages, %d exposures: %d upgrades in %v",
+						name, shape, ecosystem, packages, len(in.Exposures), len(got), took)
+					if took > 800*time.Millisecond && !raceDetector {
+						t.Errorf("%s %v, %s, %d packages: took %v", name, shape, ecosystem, packages, took)
+					}
+				}
+			}
 		}
 	}
 }

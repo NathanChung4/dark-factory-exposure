@@ -34,22 +34,25 @@ type candidate struct {
 }
 
 type walker struct {
-	id string
-	a  assignment
+	id     string
+	a      assignment
+	joined int // slots taken that it could join
 }
 
-// stamp changes whenever an upgrade that failed might now be allowed.
-type stamp struct{ moved, slots int }
+// stamp changes whenever an upgrade that failed might now be allowed: the
+// deployment has moved something else, or there is one more slot it can join.
+type stamp struct{ moved, joined int }
 
 // walk is the policy's progress through its list.
 type walk struct {
 	candidates []candidate
 	ledger     *ledger
+	running    map[version.Package][]*walker
 	upgrades   []Upgrade
 }
 
 func newWalk(in Input) *walk {
-	w := &walk{ledger: newLedger(in.Slots), upgrades: []Upgrade{}}
+	w := &walk{ledger: newLedger(in.Slots), running: map[version.Package][]*walker{}, upgrades: []Upgrade{}}
 	shapes := newShapes(newCatalog(&in))
 	deployments := make(map[string]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
@@ -67,8 +70,11 @@ func newWalk(in Input) *walk {
 		}
 		unit := units[d.ID]
 		if unit == nil {
-			unit = &walker{d.ID, newAssignment(shapes.of(d.Packages))}
+			unit = &walker{id: d.ID, a: newAssignment(shapes.of(d.Packages))}
 			units[d.ID] = unit
+			for pkg := range d.Packages {
+				w.running[pkg] = append(w.running[pkg], unit)
+			}
 		}
 		at, runs := unit.a.shape.local[e.Package]
 		if !runs || unit.a.shape.vars[at].state == nil {
@@ -99,7 +105,7 @@ func newWalk(in Input) *walk {
 	return w
 }
 
-func (w *walk) stamp(u *walker) stamp { return stamp{len(u.a.moved), len(w.ledger.taken)} }
+func (w *walk) stamp(u *walker) stamp { return stamp{len(u.a.moved), u.joined} }
 
 // closes reports whether the release is outside the candidate's advisory.
 func (c *candidate) closes(to int) bool {
@@ -119,8 +125,8 @@ func (w *walk) singles() bool {
 		c.noSingle = w.stamp(u)
 		v := &u.a.shape.vars[c.at]
 		for to := v.move.next; to < len(v.state.releases); to++ {
-			if v.state.releases[to].Yanked || !c.closes(to) ||
-				w.ledger.cost(u.id, v, to) > w.ledger.left() || !u.a.allows(c.at, to) {
+			if v.state.releases[to].Yanked || !c.closes(to) || !u.a.allows(c.at, to) ||
+				w.ledger.cost(u.id, v.pkg, v.state, to) > w.ledger.left() {
 				continue
 			}
 			w.add(u, step{c.at, to})
@@ -141,7 +147,7 @@ func (w *walk) set() bool {
 			continue
 		}
 		c.noSet = w.stamp(u)
-		set, ok := smallestSet(&u.a, u.id, w.ledger, c.at, c.closes)
+		set, ok := smallestSet(&u.a, w.ledger, c.at, c.closes)
 		if ok {
 			for _, s := range set {
 				w.add(u, s)
@@ -154,7 +160,11 @@ func (w *walk) set() bool {
 
 func (w *walk) add(u *walker, s step) {
 	v := &u.a.shape.vars[s.at]
-	w.ledger.taken[w.ledger.slot(u.id, v, s.to)] = true
+	if w.ledger.take(u.id, v.pkg, v.state, s.to) && v.pkg.Ecosystem != version.Plain {
+		for _, other := range w.running[v.pkg] {
+			other.joined++
+		}
+	}
 	u.a.set(s.at, s.to)
 	w.upgrades = append(w.upgrades, Upgrade{u.id, v.pkg, v.state.releases[s.to].Version})
 }

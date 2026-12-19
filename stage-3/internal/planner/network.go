@@ -1,0 +1,220 @@
+package planner
+
+import "exposure/internal/version"
+
+// A network is rule 3 over the packages of one shape, as a constraint problem:
+// each package stays or moves to one of its newer releases, and each pair that
+// requires anything of each other rules some combinations out. Its states are
+// kept arc consistent, so that what one choice forces on others is known at
+// once, however long the chain.
+type network struct {
+	shape   *shape
+	offsets []int   // per variable, where its releases start in a state
+	arcs    [][]arc // per variable
+	all     state   // every move that some consistent choice could include
+}
+
+// arc is what one variable's choice asks of another's.
+type arc struct {
+	on    int
+	with  []bitset // per release of this package, those of the other it goes with
+	keeps bitset   // releases of this package that go with the other staying
+	stays bitset   // releases of the other that go with this one staying
+}
+
+// state is what each variable may still do: the releases it may move to, one
+// bit set per variable, and behind them the set of variables that may stay.
+type state []uint64
+
+func (n *network) releases(s state, i int) bitset {
+	return bitset(s[n.offsets[i]:n.offsets[i+1]])
+}
+
+func (n *network) staying(s state) bitset {
+	return bitset(s[n.offsets[len(n.offsets)-1]:])
+}
+
+// pinned narrows a variable to one release.
+func (n *network) pinned(s state, i, to int) {
+	only := n.releases(s, i)
+	clear(only)
+	only.add(to)
+	n.staying(s).remove(i)
+}
+
+// propagate removes what no longer has a partner, starting from the variables
+// that changed. It reports whether every variable is left something to do.
+func (n *network) propagate(s state, changed []int) bool {
+	for len(changed) > 0 {
+		j := changed[len(changed)-1]
+		changed = changed[:len(changed)-1]
+		for _, a := range n.arcs[j] {
+			i := a.on
+			if !n.revise(s, i, j) {
+				continue
+			}
+			if !n.staying(s).has(i) && n.releases(s, i).empty() {
+				return false
+			}
+			changed = append(changed, i)
+		}
+	}
+	return true
+}
+
+// revise drops the choices of i that go with no choice left to j.
+func (n *network) revise(s state, i, j int) bool {
+	var a *arc
+	for at := range n.arcs[i] {
+		if n.arcs[i][at].on == j {
+			a = &n.arcs[i][at]
+			break
+		}
+	}
+	mine, theirs := n.releases(s, i), n.releases(s, j)
+	stays := n.staying(s).has(j)
+	changed := false
+	for to := range mine.all() {
+		if stays && a.keeps.has(to) || a.with != nil && a.with[to].meets(theirs) {
+			continue
+		}
+		mine.remove(to)
+		changed = true
+	}
+	if !stays && n.staying(s).has(i) && !a.stays.meets(theirs) {
+		n.staying(s).remove(i)
+		changed = true
+	}
+	return changed
+}
+
+// network returns the shape's, built when first asked for.
+func (s *shape) network() *network {
+	if s.net != nil {
+		return s.net
+	}
+	n := &network{shape: s, offsets: make([]int, len(s.vars)+1), arcs: make([][]arc, len(s.vars))}
+	for i := range s.vars {
+		n.offsets[i+1] = n.offsets[i] + len(newBitset(s.releaseCount(i)))
+	}
+	for i := range s.vars {
+		for j := range s.near[i].all() {
+			if j > i {
+				n.join(s.builder, i, j)
+			}
+		}
+	}
+	n.all = make(state, n.offsets[len(s.vars)]+len(newBitset(len(s.vars))))
+	every := make([]int, len(s.vars))
+	for i := range s.vars {
+		every[i] = i
+		n.staying(n.all).add(i)
+		v := &s.vars[i]
+		if v.state == nil {
+			continue
+		}
+		for to := v.move.next; to < len(v.state.releases); to++ {
+			if !v.state.releases[to].Yanked && s.runsAll(v.state.needs[to]) {
+				n.releases(n.all, i).add(to)
+			}
+		}
+	}
+	n.propagate(n.all, every) // every variable may stay, so none is left nothing
+	s.net = n
+	return n
+}
+
+func (n *network) join(b *shapes, i, j int) {
+	s := n.shape
+	mine, theirs := s.keeps(i, j), s.keeps(j, i)
+	var with, back []bitset
+	if p, q := s.vars[i].state, s.vars[j].state; p != nil && q != nil {
+		with = b.goingWith(s.vars[i].pkg, s.vars[j].pkg)
+		back = b.goingWith(s.vars[j].pkg, s.vars[i].pkg)
+	}
+	n.arcs[i] = append(n.arcs[i], arc{on: j, with: with, keeps: mine, stays: theirs})
+	n.arcs[j] = append(n.arcs[j], arc{on: i, with: back, keeps: theirs, stays: mine})
+}
+
+func (s *shape) releaseCount(i int) int {
+	if s.vars[i].state == nil {
+		return 0
+	}
+	return len(s.vars[i].state.releases)
+}
+
+func (s *shape) runsAll(needs []need) bool {
+	for _, n := range needs {
+		if _, run := s.local[n.pkg]; !run {
+			return false
+		}
+	}
+	return true
+}
+
+// keeps returns the releases of variable i that may be installed while variable
+// j stays at what it runs.
+func (s *shape) keeps(i, j int) bitset {
+	v, other := &s.vars[i], &s.vars[j]
+	set := newBitset(s.releaseCount(i))
+	lo, hi := 0, s.releaseCount(i)
+	for _, n := range other.needs {
+		if n.pkg == v.pkg {
+			lo, hi = n.lo, n.hi
+		}
+	}
+	for to := lo; to < hi; to++ {
+		met := true
+		for _, n := range v.state.needs[to] {
+			if n.pkg == other.pkg {
+				met = n.rng.Contains(other.running)
+			}
+		}
+		if met {
+			set.add(to)
+		}
+	}
+	return set
+}
+
+// required lists the packages some release of this one requires.
+func (v *variable) required() []version.Package {
+	if v.state == nil {
+		return nil
+	}
+	return v.state.requires
+}
+
+type packages struct{ one, other version.Package }
+
+// goingWith returns, for each release of one package, the releases of the other
+// that may be installed beside it.
+func (b *shapes) goingWith(one, other version.Package) []bitset {
+	if rows, ok := b.links[packages{one, other}]; ok {
+		return rows
+	}
+	p, q := b.catalog[one], b.catalog[other]
+	rows := make([]bitset, len(p.releases))
+	for i := range rows {
+		rows[i] = newBitset(len(q.releases))
+		lo, hi := p.asks(i, other, len(q.releases))
+		for j := lo; j < hi; j++ {
+			if low, high := q.asks(j, one, len(p.releases)); low <= i && i < high {
+				rows[i].add(j)
+			}
+		}
+	}
+	b.links[packages{one, other}] = rows
+	return rows
+}
+
+// asks returns the run of the other package's releases that release i accepts:
+// all count of them if it requires nothing of it.
+func (p *packageState) asks(i int, of version.Package, count int) (lo, hi int) {
+	for _, n := range p.needs[i] {
+		if n.pkg == of {
+			return n.lo, n.hi
+		}
+	}
+	return 0, count
+}
