@@ -186,7 +186,7 @@ func TestExportImportAndRestart(t *testing.T) {
 		strings.Replace(exported, `"format"`, `"extra":1,"format"`, 1),
 		strings.Replace(exported, `"replies":["`, `"replies":["A`, 1),
 		strings.Replace(exported, `"planned_days":[7]`, `"planned_days":[8]`, 1),
-		strings.Replace(exported, "exposure-state-2", "exposure-state-1", 1),
+		strings.Replace(exported, "exposure-state-3", "exposure-state-2", 1),
 	} {
 		other.refused(422, "validation_failed", "POST", "/_test/import", "", "", document)
 	}

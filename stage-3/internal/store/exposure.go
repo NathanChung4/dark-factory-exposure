@@ -58,9 +58,10 @@ func (a *advisory) open(day int64) exposure {
 	return exposure{Advisory: a.doc.ID, Opened: day, FixBy: day + fixDays(a.doc.Severity)}
 }
 
-// affects reports whether the deployment is exposed to the advisory.
-func (a *advisory) affects(d *deployment) bool {
-	v, runs := d.packages[a.pkg]
+// affects reports whether a deployment running these packages is exposed to the
+// advisory.
+func (a *advisory) affects(packages map[version.Package]version.Version) bool {
+	v, runs := packages[a.pkg]
 	return runs && version.Inside(v, a.ranges)
 }
 
@@ -75,9 +76,10 @@ func (s *State) publish(doc Advisory) {
 	s.advisories[doc.ID] = a
 	s.byPackage[a.pkg] = append(s.byPackage[a.pkg], a)
 	for _, d := range s.deployments {
-		if a.affects(d) {
+		if a.affects(d.packages()) {
 			i, _ := findExposure(d.exposures, doc.ID)
 			d.exposures = slices.Insert(d.exposures, i, a.open(s.Day))
+			d.history.opened(doc.ID, s.Day)
 		}
 	}
 }
@@ -86,24 +88,22 @@ func (s *State) publish(doc Advisory) {
 // hold and opening the new ones. One that goes on holding is left as it was.
 func (s *State) scan(scan Scan) {
 	d := s.deployments[scan.DeploymentID]
-	d.packages = make(map[version.Package]version.Version, len(scan.Packages))
-	for _, p := range scan.Packages {
-		id := packageID(p.Ecosystem, p.Package)
-		d.packages[id] = mustParse(id.Ecosystem, p.Version)
-	}
+	d.installed = s.installs.intern(scan.Packages)
 	day := s.Day
 	d.lastScan = &day
+	d.history.scanned(day, d.installed)
 
 	var next []exposure
-	for id := range d.packages {
+	for id := range d.packages() {
 		for _, a := range s.byPackage[id] {
-			if !a.affects(d) {
+			if !a.affects(d.packages()) {
 				continue
 			}
 			if i, open := findExposure(d.exposures, a.doc.ID); open {
 				next = append(next, d.exposures[i])
 			} else {
 				next = append(next, a.open(day))
+				d.history.opened(a.doc.ID, day)
 			}
 		}
 	}

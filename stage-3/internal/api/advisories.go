@@ -50,21 +50,29 @@ func ranges(body object, ecosystem version.Ecosystem) []store.Range {
 	}
 	ranges := make([]store.Range, len(list))
 	for i, item := range list {
-		entry := body.check.object(item, "introduced", "fixed")
-		introduced, fixed := entry.bound("introduced", ecosystem), entry.bound("fixed", ecosystem)
-		if introduced != nil && fixed != nil && introduced.Compare(*fixed) >= 0 {
-			body.check.fail("introduced must be older than fixed")
-		}
-		if introduced != nil {
-			text := introduced.String()
-			ranges[i].Introduced = &text
-		}
-		if fixed != nil {
-			text := fixed.String()
-			ranges[i].Fixed = &text
-		}
+		ranges[i] = versionRange(body.check, item, ecosystem)
 	}
 	return ranges
+}
+
+// versionRange reads {"introduced": v|null, "fixed": v|null}, keeping the
+// versions as written.
+func versionRange(c *check, value any, ecosystem version.Ecosystem) store.Range {
+	entry := c.object(value, "introduced", "fixed")
+	introduced, fixed := entry.bound("introduced", ecosystem), entry.bound("fixed", ecosystem)
+	if introduced != nil && fixed != nil && introduced.Compare(*fixed) >= 0 {
+		c.fail("introduced must be older than fixed")
+	}
+	var r store.Range
+	if introduced != nil {
+		text := introduced.String()
+		r.Introduced = &text
+	}
+	if fixed != nil {
+		text := fixed.String()
+		r.Fixed = &text
+	}
+	return r
 }
 
 func findAdvisory(state *store.State, id string) *apiError {

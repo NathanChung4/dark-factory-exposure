@@ -83,4 +83,5 @@ func (s *State) amend(a Amendment) {
 	if a.Windows != nil {
 		d.windows = a.Windows
 	}
+	d.history.changed(s.Day, d.criticality, d.windows)
 }

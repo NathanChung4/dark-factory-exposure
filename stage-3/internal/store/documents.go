@@ -38,6 +38,16 @@ type Release struct {
 	Package   string `json:"package"`
 	Version   string `json:"version"`
 	Day       int64  `json:"day"`
+
+	// Requires lists what the release works with. A yank has none.
+	Requires []Requirement `json:"requires,omitempty"`
+}
+
+// Requirement names another package of a release's ecosystem and the versions
+// of it that the release works with.
+type Requirement struct {
+	Package string `json:"package"`
+	Range   Range  `json:"range"`
 }
 
 // Range is a half-open range of versions; a nil end is unbounded.
@@ -101,9 +111,11 @@ type Exposure struct {
 	FixBy        int64  `json:"fix_by"`
 	Exploited    bool   `json:"exploited"`
 	Overdue      bool   `json:"overdue"`
+	// Via names the top-level packages that bring the exposure's package in.
+	Via []string `json:"via"`
 }
 
-// Summary describes the fleet as of the highest accepted day.
+// Summary describes the fleet at the end of a day.
 type Summary struct {
 	Day           int64 `json:"day"`
 	OpenExposures int64 `json:"open_exposures"`

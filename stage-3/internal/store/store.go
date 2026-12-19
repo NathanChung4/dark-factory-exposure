@@ -13,10 +13,12 @@ import (
 
 // Store guards the state with one lock and journals what changes it.
 type Store struct {
-	mu      sync.RWMutex
-	state   *State
-	replies replies
-	journal *journal.Journal
+	mu sync.RWMutex
+	// exporting is held to take a snapshot, which packs histories and keeps them.
+	exporting sync.Mutex
+	state     *State
+	replies   replies
+	journal   *journal.Journal
 }
 
 // record is one journal entry: a reset, an imported document, or the effect of

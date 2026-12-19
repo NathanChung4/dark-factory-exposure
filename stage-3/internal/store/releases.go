@@ -8,6 +8,14 @@ type released struct {
 	version version.Version // as released
 	day     int64
 	yanked  *int64 // day of the yank
+
+	requires []requirement
+}
+
+// requirement is a Requirement with its package and range read.
+type requirement struct {
+	pkg     version.Package
+	allowed version.Range
 }
 
 func (s *State) release(r Release) {
@@ -16,7 +24,35 @@ func (s *State) release(r Release) {
 	if s.releases[id] == nil {
 		s.releases[id] = map[string]*released{}
 	}
-	s.releases[id][v.Key()] = &released{version: v, day: r.Day}
+	s.releases[id][v.Key()] = &released{version: v, day: r.Day, requires: requirements(id.Ecosystem, r.Requires)}
+}
+
+func requirements(ecosystem version.Ecosystem, docs []Requirement) []requirement {
+	var list []requirement
+	for _, doc := range docs {
+		list = append(list, requirement{
+			pkg:     version.Package{Ecosystem: ecosystem, Name: doc.Package},
+			allowed: version.Range{Introduced: bound(ecosystem, doc.Range.Introduced), Fixed: bound(ecosystem, doc.Range.Fixed)},
+		})
+	}
+	return list
+}
+
+// document returns the requirements as they were published.
+func (r *released) document() []Requirement {
+	var docs []Requirement
+	for _, q := range r.requires {
+		docs = append(docs, Requirement{q.pkg.Name, Range{text(q.allowed.Introduced), text(q.allowed.Fixed)}})
+	}
+	return docs
+}
+
+func text(v *version.Version) *string {
+	if v == nil {
+		return nil
+	}
+	s := v.String()
+	return &s
 }
 
 func (s *State) yank(r Release) {

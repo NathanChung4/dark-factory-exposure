@@ -34,8 +34,9 @@ func load(t *testing.T) (document string, answers stage1) {
 	return string(exported), answers
 }
 
-// plain parses an answer and removes each "ecosystem": "plain" from it, which is
-// all that stage 2 adds to what stage 1 said.
+// plain parses an answer and removes each "ecosystem": "plain" from it, and
+// each "via", which is all that later stages add to what stage 1 said. Stage 1
+// releases require nothing, so every package is its own top level.
 func plain(t *testing.T, text string) any {
 	t.Helper()
 	var value any
@@ -51,6 +52,12 @@ func plain(t *testing.T, text string) any {
 					t.Errorf("a package without its ecosystem: %s", text)
 				}
 				delete(v, "ecosystem")
+				if via, exposure := v["via"]; exposure {
+					if !reflect.DeepEqual(via, []any{v["package"]}) {
+						t.Errorf("via %v for a package nothing requires: %s", via, text)
+					}
+					delete(v, "via")
+				}
 			}
 			for _, member := range v {
 				strip(member)

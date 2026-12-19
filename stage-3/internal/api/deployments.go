@@ -26,18 +26,22 @@ func visible(state *store.State, caller store.Caller, id string) *apiError {
 	return nil
 }
 
-func readDeployment(state *store.State, caller store.Caller, _ *http.Request, id string) (any, *apiError) {
+func readDeployment(state *store.State, caller store.Caller, r *http.Request, id string) (any, *apiError) {
 	if refusal := visible(state, caller, id); refusal != nil {
 		return nil, refusal
 	}
-	deployment, _ := state.Deployment(id)
+	day, refusal := asOf(state, r.URL.Query())
+	if refusal != nil {
+		return nil, refusal
+	}
+	deployment, _ := state.Deployment(id, day)
 	return deploymentResponse{deployment}, nil
 }
 
 // changeDeployment applies a change to a deployment and answers with its record.
 func changeDeployment(tx *store.Tx, id string, change store.Change) (any, *apiError) {
 	tx.Apply(change)
-	deployment, _ := tx.State.Deployment(id)
+	deployment, _ := tx.State.Deployment(id, nil)
 	return deploymentResponse{deployment}, nil
 }
 

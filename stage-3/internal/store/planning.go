@@ -20,7 +20,11 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 	for id := range s.releases {
 		var list []planner.Release
 		for _, r := range s.orderedReleases(id) {
-			list = append(list, planner.Release{Version: r.version, Day: r.day, Yanked: r.yanked != nil})
+			var requires []planner.Requirement
+			for _, q := range r.requires {
+				requires = append(requires, planner.Requirement{Package: q.pkg, Range: q.allowed})
+			}
+			list = append(list, planner.Release{Version: r.version, Day: r.day, Yanked: r.yanked != nil, Requires: requires})
 		}
 		in.Releases[id] = list
 	}
@@ -47,7 +51,7 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 			Criticality: d.criticality,
 			Windows:     d.windows,
 			Freezes:     freezes,
-			Packages:    d.packages,
+			Packages:    d.packages(),
 		})
 		for _, e := range d.exposures {
 			in.Exposures = append(in.Exposures, planner.Exposure{

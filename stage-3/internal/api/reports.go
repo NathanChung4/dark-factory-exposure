@@ -29,8 +29,14 @@ func readExposures(state *store.State, caller store.Caller, r *http.Request, _ s
 	if caller.Role == store.Team {
 		query.Team = caller.Team
 	}
+	query.Deployment = values.Get("deployment_id")
+	day, refusal := asOf(state, values)
+	if refusal != nil {
+		return nil, refusal
+	}
+	query.AsOf = day
+	// Refusals of the query come before the deployment it names (D23).
 	if values.Has("deployment_id") {
-		query.Deployment = values.Get("deployment_id")
 		if refusal := visible(state, caller, query.Deployment); refusal != nil {
 			return nil, refusal
 		}
@@ -66,6 +72,24 @@ func pageQuery(values url.Values) (store.ExposureQuery, *apiError) {
 	return query, nil
 }
 
-func readSummary(state *store.State, _ store.Caller, _ *http.Request, _ string) (any, *apiError) {
-	return state.Summary(), nil
+// asOf reads the day a read asks for, or nil when it asks for none.
+func asOf(state *store.State, values url.Values) (*int64, *apiError) {
+	if !values.Has("as_of") {
+		return nil, nil
+	}
+	day, err := strconv.ParseUint(values.Get("as_of"), 10, 63)
+	if err != nil || int64(day) < state.Since() || int64(day) > state.Day {
+		return nil, invalid("as_of must be a day from " + strconv.FormatInt(state.Since(), 10) +
+			" to " + strconv.FormatInt(state.Day, 10))
+	}
+	asked := int64(day)
+	return &asked, nil
+}
+
+func readSummary(state *store.State, _ store.Caller, r *http.Request, _ string) (any, *apiError) {
+	day, refusal := asOf(state, r.URL.Query())
+	if refusal != nil {
+		return nil, refusal
+	}
+	return state.Summary(day), nil
 }

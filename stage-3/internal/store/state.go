@@ -18,6 +18,10 @@ type State struct {
 	advisories    map[string]*advisory
 	byPackage     map[version.Package][]*advisory
 	planned       map[int64]bool // days that have their plan
+
+	since    int64 // the first day the past can be read for
+	installs installs
+	past     *pastCache
 }
 
 type deployment struct {
@@ -25,10 +29,19 @@ type deployment struct {
 	team        string
 	criticality int64
 	windows     []int64
-	packages    map[version.Package]version.Version // as last scanned
+	installed   *install // as last scanned; nil before the first scan
 	lastScan    *int64
 	exposures   []exposure // open ones, by advisory id
 	freezes     []freeze
+	history     history
+}
+
+// packages returns what the deployment runs, which callers must not change.
+func (d *deployment) packages() map[version.Package]version.Version {
+	if d.installed == nil {
+		return nil
+	}
+	return d.installed.packages
 }
 
 type freeze struct {
@@ -44,6 +57,8 @@ func newState(f Fleet) *State {
 		advisories:  map[string]*advisory{},
 		byPackage:   map[version.Package][]*advisory{},
 		planned:     map[int64]bool{},
+		installs:    newInstalls(),
+		past:        &pastCache{},
 	}
 	for _, team := range f.Teams {
 		s.tokens.give(Caller{Role: Team, Team: team.TeamID}, team.Token)
@@ -63,18 +78,10 @@ func newState(f Fleet) *State {
 			criticality: d.Criticality,
 			windows:     d.Windows,
 		}
+		s.deployments[d.DeploymentID].history.changed(0, d.Criticality, d.Windows)
 	}
 	s.deploymentIDs = slices.Sorted(maps.Keys(s.deployments))
 	return s
-}
-
-// Deployment returns the record of a deployment.
-func (s *State) Deployment(id string) (Deployment, bool) {
-	d, ok := s.deployments[id]
-	if !ok {
-		return Deployment{}, false
-	}
-	return d.document(), true
 }
 
 // DeploymentTeam returns the team that owns a deployment.
@@ -84,21 +91,6 @@ func (s *State) DeploymentTeam(id string) (string, bool) {
 		return "", false
 	}
 	return d.team, true
-}
-
-func (d *deployment) document() Deployment {
-	packages := make([]Package, 0, len(d.packages))
-	for _, id := range sortedPackages(d.packages) {
-		packages = append(packages, Package{string(id.Ecosystem), id.Name, d.packages[id].String()})
-	}
-	return Deployment{
-		DeploymentID: d.id,
-		TeamID:       d.team,
-		Criticality:  d.criticality,
-		Windows:      d.windows,
-		Packages:     packages,
-		LastScanDay:  d.lastScan,
-	}
 }
 
 // sortedPackages returns the keys in ecosystem then name order.
