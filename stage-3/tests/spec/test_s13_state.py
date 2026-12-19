@@ -15,7 +15,7 @@ IDS = [f"d{n}" for n in range(12)]
 @pytest.fixture
 def history(svc):
     """A played fleet with a new feed token and stored answers. Returns what must stay true."""
-    played = Play(svc, 99)
+    played = Play(svc, 99, rules=False)
     played.play(25, compare=False)
     model, day = played.model, played.model.day
     ok(svc.new_token("feed-2", day, role="feed", key="T"))
