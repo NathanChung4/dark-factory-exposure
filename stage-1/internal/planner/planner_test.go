@@ -282,7 +282,7 @@ func TestFullVolumeIsFast(t *testing.T) {
 			got := policy(in)
 			took := time.Since(started)
 			t.Logf("%s, %d packages, %d exposures: %d upgrades in %v", name, packages, len(in.Exposures), len(got), took)
-			if took > 200*time.Millisecond {
+			if took > 200*time.Millisecond && !raceDetector {
 				t.Errorf("%s, %d packages: took %v", name, packages, took)
 			}
 		}
