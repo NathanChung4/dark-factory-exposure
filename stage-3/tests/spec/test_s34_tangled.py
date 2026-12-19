@@ -1,5 +1,5 @@
 """§2 and Plans: plans in time, and with the rules kept, when releases require each other closely.
-What is asked of the hardest fleets is D33 and D35 to D37, and of the starting policy D34.
+What is asked of the hardest fleets is D33 and D35 to D38, and of the starting policy D34.
 
 300 deployments run 30 packages each, 100 packages have 30 releases each, there are 600
 advisories, and every release requires others of its block of 30, up to the ten allowed. One
@@ -534,3 +534,78 @@ def test_the_slowest_kinds_of_fleet(svc, kind, seed):
         sizes.append(len(plan["upgrades"]))
     what = f"slow kind, {kind}, {slots} slots: upgrades {sizes},"
     judge_times(svc, what, slowest, 2, slots)
+
+
+def small_misses(model, plan, slots):
+    """What the plan left out though rule 3 and the slots allow it: ([single upgrades], [pairs])
+    that would close an exposure, at most one for each package of a deployment."""
+    upgrades = starting_policy.upgrades_of(plan)
+    before, used = {}, model.slots(upgrades)
+    for d, p, v in upgrades:
+        before.setdefault(d, {})[p] = v
+    closers = {}
+    for d, a in model.open:
+        p = model.advisories[a]["package"]
+        if p not in before.get(d, {}):
+            closers.setdefault((d, p), set()).update(model.closers(d, a))
+
+    def joins(d, moves):
+        more = [(d, p, v) for p, v in moves.items()]
+        return (not model.broken(d, {**before.get(d, {}), **moves})
+                and (used + len(more) <= slots or model.slots(upgrades + more) <= slots))
+
+    def mended(d, p, v):
+        """The pair of `p` at `v` and one other upgrade that mends all that breaks, if any."""
+        has, running = before.get(d, {}), model.deployments[d]["running"]
+        ends = [{q, r} for q, r, _ in model.broken(d, {**has, p: v})]
+        for q in set.intersection(*ends) - {p, *has} if ends else ():
+            for w in model.targets(d, q) if q in running else ():
+                if joins(d, {p: v, q: w}):
+                    return d, {p: v, q: w}
+        return None
+    singles, pairs = [], []
+    for (d, p), versions in sorted(closers.items()):
+        single = next((v for v in sorted(versions) if joins(d, {p: v})), None)
+        if single is not None:
+            singles.append((d, {p: single}))
+            continue
+        pair = next(filter(None, (mended(d, p, v) for v in sorted(versions))), None)
+        if pair:
+            pairs.append(pair)
+    return singles, pairs
+
+
+FEW = SLOW["few releases"]
+
+
+@pytest.mark.parametrize("seed", range(2))
+@pytest.mark.parametrize("change", [
+    {}, {"ecosystem": CRANE, "releases": 12, "most": 3}, {"ecosystem": WREN, "runs": "first"},
+    {"releases": 12, "around": "own", "old": .33}], ids=str)
+def test_the_smallest_sets_are_found_first(svc, change, seed):
+    """D38: the size of the set counts, not that of the fleet. However much else there is to
+    search, no upgrade and no pair is left out that would close an exposure."""
+    model = slow_fleet(svc, random.Random(f"few releases {seed}"), **{**FEW, **change})
+    plan, took = svc.timed_plan(0, 1000)
+    model.check_plan(plan, 0, 1000, sets=False)
+    singles, pairs = small_misses(model, plan, 1000)
+    used = model.slots(starting_policy.upgrades_of(plan))
+    REPORT.append(f"smallest sets, few releases {change} {seed}: {took:.3f} s, "
+                  f"{len(plan['upgrades'])} upgrades, {used} slots; "
+                  f"missed {len(singles)} single, {len(pairs)} pairs")
+    assert not singles, f"{len(singles)} single upgrades missed, such as {singles[0]}"
+    assert not pairs, f"{len(pairs)} pairs missed, such as {pairs[0]}"
+
+
+@pytest.mark.parametrize("kind", ["one slot", "few requirements", "old ones fit all"])
+def test_the_smallest_sets_among_many_releases(svc, kind):
+    """D38: with 80 releases of each package a missed pair is reported, a missed upgrade fails."""
+    model = slow_fleet(svc, random.Random(f"{kind} 0"), **SLOW[kind])
+    plan, took = svc.timed_plan(0, 1000)
+    model.check_plan(plan, 0, 1000, sets=False)
+    singles, pairs = small_misses(model, plan, 1000)
+    REPORT.append(f"smallest sets, {kind}, 80 releases: {took:.3f} s, {len(plan['upgrades'])} "
+                  f"upgrades; missed {len(singles)} single, {len(pairs)} pairs")
+    assert not singles, f"{len(singles)} single upgrades missed, such as {singles[0]}"
+    if pairs:
+        pytest.xfail(f"D38: {len(pairs)} pairs missed, such as {pairs[0]}")
