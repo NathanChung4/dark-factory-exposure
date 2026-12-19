@@ -15,6 +15,7 @@ from versions import ECOSYSTEMS
 TEAMS = [f"t{n}" for n in range(20)]
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 NAMES = [(ECOSYSTEMS[n % 4], f"lib{n}") for n in range(100)]
+BROKEN = []     # what plans broke rules 3 and 4
 SCANS = {}      # what some of the scans reported: {(deployment, day): running}
 
 
@@ -41,12 +42,30 @@ def full():
 
     number = {name: n for n, name in enumerate(NAMES)}
 
+    def below(name):
+        """What it requires: a client three of its ecosystem's six libraries, and the upper
+        three of those one of the lower three."""
+        mine, e = divmod(number[name], 4)
+        return [NAMES[4 * lib + e] for lib in ({mine % 3, 3 + mine % 2, 5} if mine >= 6 else
+                                               {mine - 3} if mine >= 3 else ())]
+
+    def some_packages():
+        """30 packages, each with all that it requires."""
+        chosen = set()
+        while len(chosen) < 30:
+            more, todo = set(), [rng.choice(NAMES)]
+            while todo:
+                name = todo.pop()
+                if name not in more:
+                    more.add(name)
+                    todo += below(name)
+            if len(chosen | more) <= 30:
+                chosen |= more
+        return sorted(chosen)
+
     def release(name, n, day):
-        """Three in four packages require up to three less numbered ones of their ecosystem,
-        and every fourth of their releases moves the lower end of the range up."""
-        mine = number[name]
-        requires = [(f"lib{mine - 4 * step}", text(name, n // 4 * 4) if n >= 12 else None, None)
-                    for step in (1, 2, 5) if mine % 16 > 3 and mine >= 4 * step]
+        """Every fourth release of a client moves the lower ends of its ranges up."""
+        requires = [(q[1], text(name, n // 4 * 4) if n >= 12 else None, None) for q in below(name)]
         ok(svc.release(name, text(name, n), day, requires=requires), 201)
         model.release(name, text(name, n), day, requires)
 
@@ -54,7 +73,7 @@ def full():
         for n in range(12):
             release(name, n, 0)
     for d in DEPLOYMENTS:
-        running = {p: text(p, rng.randint(0, 5)) for p in rng.sample(NAMES, 30)}
+        running = {p: text(p, rng.randint(0, 5)) for p in some_packages()}
         ok(svc.scan(d, running, 0))
         model.scan(d, running, 0)
     later = [(name, n) for n in range(12, 30) for name in NAMES]
@@ -65,7 +84,8 @@ def full():
             low = rng.randint(0, 8)
             name = rng.choice(NAMES)
             sent = advisory(f"A{n}", name,
-                            [(text(name, low), text(name, low + rng.randint(2, 20)))],
+                            [(text(name, low), text(name, low + rng.randint(2, 20)))
+                             if n % 2 else (None, None)],            # half stay open for ever
                             rng.randint(0, 100), rng.randint(0, 1000), day)
             ok(svc.post("/advisories", FEED, sent), 201)
             model.publish(sent)
@@ -82,7 +102,10 @@ def full():
         plan = ok(svc.plan(day, 1000), 201)["plan"]
         model.day = day
         if day % 30 == 0:
-            model.check_plan(plan, day, 1000)
+            try:
+                model.check_plan(plan, day, 1000)
+            except AssertionError as error:     # told apart from the limits: a check of its own
+                BROKEN.append(str(error))
         moved = {}
         for up in plan["upgrades"]:
             if up["deployment_id"] in moved or len(moved) < 20:
@@ -113,10 +136,16 @@ def test_full_volume(full):
     svc, model = full
     assert sum(map(len, model.releases.values())) == 3000 and len(model.advisories) == 600
     assert svc.exposures() == model.exposures()
-    assert sum(len(e["via"]) > 1 for e in model.exposures()) > 1000
+    rows = model.exposures()
+    assert len(rows) > 20_000 and sum(len(e["via"]) > 1 for e in rows) > 5_000
     for e in ECOSYSTEMS:
         assert svc.exposures(ecosystem=e) == [x for x in model.exposures() if x["ecosystem"] == e]
     like(svc.summary(), model.summary())
+
+
+def test_plans_at_full_volume(full):
+    """Rules 3 and 4 on seven of the 180 plans."""
+    assert full and not BROKEN, BROKEN[0][:600]
 
 
 def test_fifty_in_flight_at_full_volume(full):

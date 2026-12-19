@@ -1,10 +1,11 @@
-# Stage 2 requirements ledger
+# Stage 3 requirements ledger
 
-223 requirements, each with the sentence it comes from: 133 of the stage 1 specification, §1 to
-§14, and 90 of stage 2. 221 have a check here; the other two say why not. Section `1.3` is rule 3
-of §1. All stage 1 checks run against this service too.
+280 requirements, each with the sentence it comes from: 133 of the stage 1 specification, §1 to
+§14, 90 of stage 2 and 57 of stage 3. 278 have a check here; the other two say why not. Section `1.3` is rule 3
+of §1. All checks of stages 1 and 2 run against this service too.
+Rows 11 and 181 are rule 4 as it was: row 245 replaces them, and their checks follow it.
 
-Run everything against a container built from a commit: `stage-2/tests/spec/run.sh [commit]`.
+Run everything against a container built from a commit: `stage-3/tests/spec/run.sh [commit]`.
 The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out and
 takes about three minutes. The quarters print their scores after the run, the export and import of
 54,000 scans their times.
@@ -12,12 +13,13 @@ Or against a service that is already up, with `CONTAINER` naming the container t
 checks may kill:
 
 ```
-BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-2/tests/spec
+BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-3/tests/spec
 ```
 
 Every check goes through `support.Service`, which holds each answer to the 1 s limit of §2
 (10 s for reset and import) and each refusal to the error shape of §4. `model.py` is an
-independent model of exposures, weights, slots, yanks, freezes and the rules of a plan, and
+independent model of exposures, weights, slots, yanks, freezes, requirements, the rules of a plan
+and every earlier day, and
 `versions.py` an independent implementation of the four version orders. The upgrade checks build
 the stage 1 service from the folder beside this stage's; the browser checks need Playwright's
 Chromium. The run ends with its slowest request.
@@ -43,7 +45,7 @@ Chromium. The run ends with its slowest request.
 | 17 | 2 | CPU 2 vCPU; Memory 3 GiB | run.sh (container limits)<br>`test_s02_limits::test_full_volume` |
 | 18 | 2 | Start to first healthy response: 60 s | `test_s02_limits::test_restart_at_full_volume`<br>`test_s13_state::test_a_kill_loses_nothing` |
 | 19 | 2 | Concurrent requests: up to 50 in flight | `test_s02_limits::test_fifty_in_flight_at_full_volume`<br>`test_s12_retries::test_fifty_copies_at_once` |
-| 20 | 2 | Data volume: up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days | `test_s02_limits::test_full_volume` |
+| 20 | 2 | Data volume: up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days | `test_s02_limits::test_full_volume`<br>`test_s02_limits::test_the_past_at_full_volume`<br>`test_s02_limits::test_plans_at_full_volume` |
 | 21 | 2 | Per-request timeout: 1 s | support.Service.send (every request of every check)<br>`test_s02_limits::test_fifty_in_flight_at_full_volume`<br>`test_s02_limits::test_export_and_import_at_full_volume` |
 | 22 | 2 | 10 s for `POST /_test/reset` and `POST /_test/import` | support.Service.send<br>`test_s02_limits::test_export_and_import_at_full_volume` |
 | 23 | 2 | Disk: kept across a restart of the container | `test_s13_state::test_a_kill_loses_nothing` |
@@ -225,9 +227,9 @@ Chromium. The run ends with its slowest request.
 | 194 | Freezes | A freeze takes an `Idempotency-Key` as in §12. | `test_s23_freezes::test_a_repeated_freeze`<br>`test_s12_retries::test_key_lengths`<br>`test_s13_state::test_a_kill_loses_nothing` |
 | 195 | Freezes | A deployment is frozen on every day from `from` to `until` of each of its freezes. | `test_s23_freezes::test_a_freeze_from_its_first_day_to_its_last`<br>`test_s23_freezes::test_freezes_add_up`<br>`test_s13_state::test_yanks_and_freezes_still_hold` |
 | 196 | Freezes | On a day it is frozen, a plan has no upgrade of it, whatever its windows | `test_s23_freezes::test_a_frozen_deployment_is_left_out_whatever_its_windows`<br>`test_s10_plans::test_random_fleets_match_the_model` |
-| 197 | Upgrades | `POST /_test/import` also accepts a document exported by the stage-1 service. | `test_s25_upgrade::test_everything_is_there_in_plain`<br>`test_s25_upgrade::test_a_fresh_stage_1_service`<br>`test_s27_altered::test_the_same_document_written_anew`<br>`test_s27_altered::test_every_edit_is_refused`<br>`test_s25_upgrade::test_an_altered_stage_1_document` |
-| 198 | Upgrades | Every package in it is in `plain` | `test_s25_upgrade::test_everything_is_there_in_plain` |
-| 199 | Upgrades | and the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_rules_go_on_from_before`<br>`test_s25_upgrade::test_a_stage_1_quarter_ends_here` |
+| 197 | Upgrades | `POST /_test/import` also accepts a document exported by the stage-1 service. | `test_s25_upgrade::test_everything_is_there`<br>`test_s25_upgrade::test_a_fresh_service`<br>`test_s27_altered::test_the_same_document_written_anew`<br>`test_s27_altered::test_every_edit_is_refused`<br>`test_s25_upgrade::test_an_altered_document` |
+| 198 | Upgrades | Every package in it is in `plain` | `test_s25_upgrade::test_everything_is_there` |
+| 199 | Upgrades | and the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_rules_go_on_from_before`<br>`test_s25_upgrade::test_an_earlier_quarter_ends_here` |
 | 200 | Upgrades | A response completed before the export is repeated exactly as it was. | `test_s25_upgrade::test_answers_from_before_are_repeated_byte_for_byte` |
 | 201 | Dashboard | `GET /dashboard` serves a page for the operations team and needs no token. | `test_s26_dashboard::test_the_page_needs_no_token` |
 | 202 | Dashboard | It is served by the service itself and loads nothing from any other host. | `test_s26_dashboard::test_the_page_source_names_no_other_host`<br>the `page` fixture: every request of every browser check |
@@ -252,10 +254,67 @@ Chromium. The run ends with its slowest request.
 | 221 | Starting policy | the oldest that closes the exposure and leaves the plan's upgrades taking at most `slots` slots | `test_s14_starting_policy::test_a_newer_version_that_shares_a_slot`<br>`test_s14_starting_policy::test_random_fleets` |
 | 222 | Starting policy | an exposure that no such version closes is passed over, and the walk goes on to the end of the list | `test_s14_starting_policy::test_passed_over_when_no_version_fits`<br>`test_s14_starting_policy::test_free_riders_after_the_slots_are_full` |
 | 223 | Starting policy | The upgrade it adds names the release as it was released. | `test_s14_starting_policy::test_yanked_and_frozen_in_the_policy`<br>`test_s14_starting_policy::test_random_fleets` |
+| 224 | Requirements | A release may carry `"requires"`: a list of up to 10 requirements | `test_s30_requires::test_up_to_ten`<br>`test_s06_bodies::test_bad_fields` |
+| 225 | Requirements | each naming another package of the same ecosystem and a range of its versions | `test_s30_requires::test_the_record_shows_what_was_sent`<br>`test_s30_requires::test_a_version_of_another_ecosystem`<br>`test_s31_via::test_one_name_in_two_ecosystems` |
+| 226 | Requirements | A release without `requires` requires nothing. | `test_s30_requires::test_a_release_without_requires_shows_an_empty_list`<br>`test_s31_via::test_shapes` |
+| 227 | Requirements | Ranges are as in §3 | `test_s06_bodies::test_bad_fields`<br>`test_s30_requires::test_the_record_shows_what_was_sent` |
+| 228 | Requirements | in the ecosystem's order ("Versions") | `test_s30_requires::test_ranges_are_read_in_the_ecosystems_order`<br>`test_s30_requires::test_the_same_version_written_twice_is_an_empty_range`<br>`test_s32_sets::test_random_fleets` |
+| 229 | Requirements | A requirement names a package other than the release's own | `test_s30_requires::test_its_own_package_and_a_package_twice`<br>`test_s06_bodies::test_bad_fields` |
+| 230 | Requirements | at most once per release | `test_s30_requires::test_its_own_package_and_a_package_twice`<br>`test_s06_bodies::test_bad_fields` |
+| 231 | Requirements | The package it names need not have a release yet. | `test_s30_requires::test_the_record_shows_what_was_sent` |
+| 232 | Requirements | The release record always shows `requires` | `test_s30_requires::test_the_record_shows_what_was_sent` |
+| 233 | Requirements | `[]` when there is none | `test_s30_requires::test_a_release_without_requires_shows_an_empty_list` |
+| 234 | Requirements | A package **requires** another on a deployment when the release of the version the deployment runs lists it. | `test_s31_via::test_via_follows_the_versions_that_run`<br>`test_s31_via::test_a_requirement_that_does_not_hold_still_brings_it_in`<br>`test_s31_via::test_a_yanked_release_still_requires` |
+| 235 | Requirements | The requirement **holds** when the deployment runs the required package at a version inside the requirement's range. | `test_s32_sets::test_an_upgrade_that_breaks_a_requirement`<br>`test_s32_sets::test_an_upgrade_whose_own_requirement_fails`<br>`test_s32_sets::test_random_fleets` |
+| 236 | Top-level | A package a deployment runs is **top-level** when no other package the deployment runs requires it. | `test_s31_via::test_shapes`<br>`test_s31_via::test_random_requirements` |
+| 237 | Top-level | Every exposure gains `via`: the top-level packages from which the exposure's package can be reached by following requirements between packages the deployment runs | `test_s31_via::test_shapes`<br>`test_s31_via::test_thirty_packages_in_a_chain`<br>`test_s31_via::test_thirty_packages_every_way`<br>`test_s31_via::test_random_requirements` |
+| 238 | Top-level | including the package itself when it is top-level | `test_s31_via::test_shapes`<br>`test_s31_via::test_via_follows_the_versions_that_run` |
+| 239 | Top-level | Each is named by its package name | `test_s31_via::test_one_name_in_two_ecosystems` |
+| 240 | Top-level | in package order | `test_s31_via::test_shapes` |
+| 241 | Top-level | without repeats | `test_s31_via::test_shapes` |
+| 242 | Top-level | the list is empty when no top-level package reaches it | `test_s31_via::test_shapes`<br>`test_s31_via::test_random_requirements` |
+| 243 | Plans (3) | After a deployment's upgrades in a plan are carried out together, every requirement of an upgraded package holds | `test_s32_sets::test_an_upgrade_whose_own_requirement_fails`<br>`test_s32_sets::test_random_fleets` |
+| 244 | Plans (3) | and so does every requirement on an upgraded package | `test_s32_sets::test_an_upgrade_that_breaks_a_requirement`<br>`test_s32_sets::test_requirements_already_broken`<br>`test_s32_sets::test_random_fleets` |
+| 245 | Plans (3) | 4. A plan's upgrades take fewer than `slots` slots only when no set of upgrades of one deployment, which rule 3 allows to be added to the plan together, would close an open exposure. | `test_s32_sets::test_random_fleets`<br>`test_s32_sets::test_every_number_of_slots`<br>`test_s32_sets::test_long_chains`<br>`test_s32_sets::test_a_set_around_a_ring`<br>`test_s32_sets::test_a_set_joins_slots_already_in_the_plan`<br>`test_s32_sets::test_the_models_search_finds_the_smallest_sets` |
+| 246 | Plans (3) | A deployment's upgrades on one day are carried out at the same time. | `test_s32_sets::test_a_set_around_a_ring`<br>`test_s32_sets::test_the_example_of_the_text` |
+| 247 | Plans (3) | moving both clients to `2.0.0` and `libz` to `1.1.0` together closes the exposure, so rule 4 requires a plan that takes fewer than three slots to close it | `test_s32_sets::test_the_example_of_the_text` |
+| 248 | Plans (3) | Moving to the also released `libz 2.0.0` would break the worker's requirement. | `test_s32_sets::test_the_example_of_the_text` |
+| 249 | Plans (3) | With two slots no set fits, and the exposure may stay open. | `test_s32_sets::test_the_example_of_the_text` |
+| 250 | The past | `GET /exposures` and `GET /summary` accept an `as_of` query parameter: a day | `test_s33_as_of::test_every_day_is_shown_as_it_was_shown_then`<br>`test_s33_as_of::test_from_0_to_the_highest_accepted_day` |
+| 251 | The past | an integer from 0 to the highest accepted `day` | `test_s33_as_of::test_from_0_to_the_highest_accepted_day`<br>`test_s33_as_of::test_refused_and_repeated_requests_leave_the_past_alone`<br>`test_s33_as_of::test_days_far_apart` |
+| 252 | The past | Anything else is `422 validation_failed` | `test_s33_as_of::test_from_0_to_the_highest_accepted_day` |
+| 253 | The past | checked after `limit` and `after` | `test_s33_as_of::test_the_other_checks_come_first` (the answer is the same 422, so only the order against the other checks shows) |
+| 254 | The past | the response shows the fleet as it stood at the end of that day, after every request whose `day` was at most `as_of` | `test_s33_as_of::test_every_day_is_shown_as_it_was_shown_then`<br>`test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_as_of_the_highest_day_is_now` |
+| 255 | The past | and nothing later | `test_s33_as_of::test_what_came_later_does_not_show`<br>`test_s33_as_of::test_pages_of_the_past_stand_still` |
+| 256 | The past | The exposures are those open at the end of that day | `test_s33_as_of::test_closed_and_opened_again_on_one_day`<br>`test_s33_as_of::test_days_without_requests` |
+| 257 | The past | with the `version` and `via` they had then | `test_s33_as_of::test_the_version_and_via_of_that_day` |
+| 258 | The past | `exploited` is whether the advisory's `exploited_day` is at most `as_of` | `test_s33_as_of::test_days_without_requests` |
+| 259 | The past | `overdue` whether `as_of` is greater than `fix_by` | `test_s33_as_of::test_days_without_requests` |
+| 260 | The past | The summary's `day` is `as_of` | `test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_days_far_apart` |
+| 261 | The past | its counts and `risk` are worked out from those exposures with weights on that day (§11) | `test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_changes_show_from_their_day_on` |
+| 262 | The past | Every other query parameter of `GET /exposures` applies as without `as_of`. | `test_s33_as_of::test_every_day_is_shown_as_it_was_shown_then`<br>`test_s33_as_of::test_the_other_checks_come_first`<br>`test_s33_as_of::test_pages_of_the_past_stand_still` |
+| 263 | The past | `GET /deployments/{deployment_id}` accepts `as_of` too, with the same rule | `test_s33_as_of::test_from_0_to_the_highest_accepted_day`<br>`test_s33_as_of::test_the_other_checks_come_first` |
+| 264 | The past | the criticality and windows it had then | `test_s33_as_of::test_changes_show_from_their_day_on` |
+| 265 | The past | what its latest scan up to that day reported | `test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_closed_and_opened_again_on_one_day` |
+| 266 | The past | that scan's `day` as `last_scan_day` | `test_s33_as_of::test_days_without_requests` |
+| 267 | The past | `null` when there was none | `test_s33_as_of::test_days_without_requests` |
+| 268 | Upgrades (3) | `POST /_test/import` also accepts a document exported by the stage-2 service. | `test_s25_upgrade::test_everything_is_there`<br>`test_s25_upgrade::test_a_fresh_service`<br>`test_s27_altered::test_the_same_document_written_anew` |
+| 269 | Upgrades (3) | Its releases require nothing | `test_s25_upgrade::test_everything_is_there`<br>`test_s25_upgrade::test_the_rules_go_on_from_before` |
+| 270 | Upgrades (3) | every package keeps its ecosystem | `test_s25_upgrade::test_everything_is_there` |
+| 271 | Upgrades (3) | the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_rules_go_on_from_before`<br>`test_s25_upgrade::test_an_earlier_quarter_ends_here` |
+| 272 | Upgrades (3) | A response completed before the export is repeated exactly as it was. | `test_s25_upgrade::test_answers_from_before_are_repeated_byte_for_byte` |
+| 273 | Upgrades (3) | After such an import, `as_of` must also be at least the highest `day` the document records; earlier is `422 validation_failed`. | `test_s25_upgrade::test_as_of_starts_at_the_highest_day_of_the_document`<br>`test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_a_fresh_service` |
+| 274 | Starting policy (3) | an upgrade is added only when rule 3 allows it to be added to the plan | `test_s14_starting_policy::test_random_fleets`<br>`test_s14_starting_policy::test_a_set_only_when_a_walk_adds_nothing` |
+| 275 | Starting policy (3) | the version it moves to is the oldest that closes the exposure and that rule 3 allows | `test_s14_starting_policy::test_the_oldest_version_that_rule_3_allows`<br>`test_s14_starting_policy::test_random_fleets` |
+| 276 | Starting policy (3) | An exposure that no such version closes is passed over. | `test_s14_starting_policy::test_a_set_only_when_a_walk_adds_nothing`<br>`test_s14_starting_policy::test_random_fleets` |
+| 277 | Starting policy (3) | When a walk adds an upgrade, walk the list again. | `test_s14_starting_policy::test_an_upgrade_makes_room_for_an_earlier_one`<br>`test_s14_starting_policy::test_random_fleets` |
+| 278 | Starting policy (3) | When a walk adds nothing, take the first exposure on the list that a set of upgrades of its deployment, which rule 3 allows to be added to the plan together, would close | `test_s14_starting_policy::test_the_heaviest_set_first`<br>`test_s14_starting_policy::test_a_set_only_when_a_walk_adds_nothing`<br>`test_s14_starting_policy::test_random_fleets` |
+| 279 | Starting policy (3) | add such a set with the fewest upgrades and walk again | `test_s14_starting_policy::test_the_fewest_upgrades`<br>`test_s14_starting_policy::test_random_fleets` |
+| 280 | Starting policy (3) | Stop when there is none. | `test_s14_starting_policy::test_random_fleets`<br>`test_quarters::test_default_quarter` |
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D31 for stage 3.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -275,12 +334,22 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2.
 - D16. `POST /freezes`: `from` below `day` or `until` below `from` is 422 at the body step; the 404 for the deployment comes after the key and `stale_time` checks. Feed and scanner get 403. Freezes may overlap. Checks: `test_bounds`, `test_first_failure_is_the_response`, `test_who_may_freeze`, `test_freezes_add_up`.
 - D17. `POST /yanks`: 403 for everyone but the feed; `unknown_release` before `already_yanked`. The answer's `version` is the text as released and its `day` the yank's day. Checks: `test_writes_by_caller`, `test_a_yank_names_the_release_as_released`.
 - D18. A freeze changes plans only. Check: `test_a_freeze_changes_plans_only`.
-- D19. After a stage 1 import new answers carry `"ecosystem": "plain"`; a retry of a request completed before the export returns the stage 1 bytes. Checks: `test_everything_is_there_in_plain`, `test_answers_from_before_are_repeated_byte_for_byte`.
+- D19. After a stage 1 import new answers carry `"ecosystem": "plain"`; a retry of a request completed before the export returns the stage 1 bytes. Checks: `test_everything_is_there`, `test_answers_from_before_are_repeated_byte_for_byte`.
 - D20. `dashboard-error` is only for a token that is not the ops token, also one that stops being it before a refresh; a network failure shows its own message elsewhere. The figures always cover the whole fleet. Checks: `test_a_token_replaced_before_a_refresh`, `test_a_lost_connection_is_not_a_wrong_token`, `test_the_ecosystem_select`.
 - D21. "A document the service did not produce" includes its own export with a member removed, set to null, spelled in other letters, given twice or added, at any depth, whether or not the decoded state would be the same. This holds for the stage 2 document and for a stage 1 document imported here. `stage-1/` accepts some of these edits and keeps that gap, because its folder is frozen. Checks: `test_s27_altered.py`, which generates the edits from the documents.
 - D22. A JSON client may write the `24` of an export as `24.0`. §13 does not settle whether that is still the document the service produced, so an import may accept or refuse it. Not checked.
+- D23. `as_of` is read like `limit`: decimal digits only, and empty is 422. Every 422 of the query comes before the 404 of a `deployment_id` parameter. The path id of `GET /deployments/{id}` comes first: an unknown deployment is 404 even with a bad `as_of`. Checks: `test_from_0_to_the_highest_accepted_day`, `test_the_other_checks_come_first`.
+- D24. `requires: null`, more than 10 entries, the release's own package, a package named twice and any member besides `package` and `range`, so also `ecosystem`, are 422. Ranges keep the text they were published with. Checks: `test_bad_fields`, `test_its_own_package_and_a_package_twice`, `test_the_record_shows_what_was_sent`.
+- D25. A requirement on a package the deployment does not run does not hold, so an upgrade to a release that needs an absent package is not allowed. A requirement already broken that is neither of nor on an upgraded package does not block a plan. Checks: `test_an_upgrade_whose_own_requirement_fails`, `test_requirements_already_broken`.
+- D26. Packages that require each other in a ring with no top-level package above them have `via: []`. Check: `test_shapes`.
+- D27. An exposure opened and closed on one day never shows for that day. One that closes and opens again on a day shows its new `opened_day` from that day on and the old one for the days before. Check: `test_closed_and_opened_again_on_one_day`.
+- D28. A stage 1 document still imports. For both older formats `as_of` starts at the highest accepted `day` in the document, and that bound survives a later export, import and restart. Check: `test_as_of_starts_at_the_highest_day_of_the_document`.
+- D29. Weights as of a day use the criticality at the end of that day. Teams may use `as_of` on what they may read now. Checks: `test_changes_show_from_their_day_on`, `test_a_team_reads_its_own_past`.
+- D30. A set in rule 4 counts slots as a plan does: an upgrade that joins a slot already in the plan is free. Packages already upgraded stay as planned, and the set must satisfy rule 3 together with them. Checks: `test_a_set_joins_slots_already_in_the_plan`, `test_random_fleets`.
+- D31. The starting policy may add any of several equally small sets. Checks accept each one: `starting_policy.check`. `test_the_policys_loss_with_the_other_smallest_sets` compares a quarter's loss with another choice.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
 
+- "When a walk adds an upgrade, walk the list again": the walk goes on to the end of the list first, then starts again. The other reading starts again at once. The checks follow the first, which is the literal one: a walk is a walk of the list.
 - §9 does not say what an unknown or repeated query parameter does. Not checked.
