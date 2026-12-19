@@ -1,0 +1,86 @@
+package store
+
+// Change is the effect of one accepted request. Exactly one field besides Day
+// is set.
+type Change struct {
+	Day     int64        `json:"day"`
+	Token   *TokenChange `json:"token,omitempty"`
+	Release *Release     `json:"release,omitempty"`
+
+	Advisory  *Advisory  `json:"advisory,omitempty"`
+	Exploited string     `json:"exploited,omitempty"` // advisory flagged on Day
+	Scan      *Scan      `json:"scan,omitempty"`
+	Amendment *Amendment `json:"amendment,omitempty"`
+	Planned   bool       `json:"planned,omitempty"` // Day has its plan
+	Yank      *Release   `json:"yank,omitempty"`
+	Freeze    *Freeze    `json:"freeze,omitempty"`
+}
+
+// Scan reports everything a deployment runs.
+type Scan struct {
+	DeploymentID string    `json:"deployment_id"`
+	Packages     []Package `json:"packages"`
+}
+
+// Amendment changes a deployment. Nil fields are left as they are.
+type Amendment struct {
+	DeploymentID string  `json:"deployment_id"`
+	Criticality  *int64  `json:"criticality,omitempty"`
+	Windows      []int64 `json:"windows,omitempty"`
+}
+
+// TokenChange gives a caller a new token. Role is "feed" or "scanner", or empty
+// when TeamID names a team.
+type TokenChange struct {
+	Role   string `json:"role,omitempty"`
+	TeamID string `json:"team_id,omitempty"`
+	Token  string `json:"token"`
+}
+
+func (c TokenChange) caller() Caller {
+	switch c.Role {
+	case "feed":
+		return Caller{Role: Feed}
+	case "scanner":
+		return Caller{Role: Scanner}
+	default:
+		return Caller{Role: Team, Team: c.TeamID}
+	}
+}
+
+// apply carries out a change the request's checks have already allowed.
+func (s *State) apply(c Change) {
+	s.Day = c.Day
+	switch {
+	case c.Token != nil:
+		s.tokens.give(c.Token.caller(), c.Token.Token)
+	case c.Release != nil:
+		s.release(*c.Release)
+	case c.Advisory != nil:
+		s.publish(*c.Advisory)
+	case c.Exploited != "":
+		day := c.Day
+		s.advisories[c.Exploited].doc.ExploitedDay = &day
+	case c.Scan != nil:
+		s.scan(*c.Scan)
+	case c.Amendment != nil:
+		s.amend(*c.Amendment)
+	case c.Planned:
+		s.planned[c.Day] = true
+	case c.Yank != nil:
+		s.yank(*c.Yank)
+	case c.Freeze != nil:
+		d := s.deployments[c.Freeze.DeploymentID]
+		d.freezes = append(d.freezes, freeze{c.Freeze.From, c.Freeze.Until})
+	}
+}
+
+func (s *State) amend(a Amendment) {
+	d := s.deployments[a.DeploymentID]
+	if a.Criticality != nil {
+		d.criticality = *a.Criticality
+	}
+	if a.Windows != nil {
+		d.windows = a.Windows
+	}
+}
