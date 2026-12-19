@@ -11,9 +11,13 @@ import (
 	"exposure/internal/journal"
 )
 
-// Store guards the state with one lock and journals what changes it.
+// Store guards the state with two locks and journals what changes it. Writers
+// take turns on writing, so that nothing changes between what one of them reads
+// and what it records; mu shuts readers out only while the state is changed, so
+// that they go on while a writer works out what to change.
 type Store struct {
-	mu sync.RWMutex
+	writing sync.Mutex // taken before mu
+	mu      sync.RWMutex
 	// exporting is held to take a snapshot, which packs histories and keeps them.
 	exporting sync.Mutex
 	state     *State
@@ -73,6 +77,8 @@ func (s *Store) replay(data []byte) error {
 
 // Close flushes the journal.
 func (s *Store) Close() error {
+	s.writing.Lock()
+	defer s.writing.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.journal.Close()
@@ -84,6 +90,8 @@ func (s *Store) Reset(fleet Fleet) error {
 	if err != nil {
 		return err
 	}
+	s.writing.Lock()
+	defer s.writing.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.journal.Replace([][]byte{data}); err != nil {
@@ -100,16 +108,40 @@ func (s *Store) Read(fn func(*State)) {
 	fn(s.state)
 }
 
-// Tx is exclusive access to the store for one request.
+// Tx is one request's turn to write. No other writer runs until it is over;
+// readers go on until it changes something.
 type Tx struct {
 	State *State
 
 	replies *replies
 	entry   record
+
+	mu    *sync.RWMutex
+	alone bool // holds mu to itself, and not only along with the readers
+}
+
+// exclude shuts readers out. It must come before the first change to anything
+// they read, and they stay out until the change is in the journal.
+func (tx *Tx) exclude() {
+	if !tx.alone {
+		tx.mu.RUnlock()
+		tx.mu.Lock()
+		tx.alone = true
+	}
+}
+
+// release gives up whichever hold on mu the Tx has.
+func (tx *Tx) release() {
+	if tx.alone {
+		tx.mu.Unlock()
+	} else {
+		tx.mu.RUnlock()
+	}
 }
 
 // Apply changes the state.
 func (tx *Tx) Apply(change Change) {
+	tx.exclude()
 	tx.State.apply(change)
 	tx.entry.Change = &change
 }
@@ -121,15 +153,19 @@ func (tx *Tx) Reply(caller Caller, key string) (Reply, bool) {
 
 // Remember keeps the response to give when the request is repeated.
 func (tx *Tx) Remember(reply Reply) {
+	tx.exclude()
 	tx.entry.Reply = tx.replies.add(reply)
 }
 
-// Write runs fn alone. Whatever it applied or remembered is in the journal when
-// Write returns.
+// Write runs fn while no other writer does. Reads are answered until fn applies
+// or remembers something; what it did is in the journal when Write returns, and
+// before any read can see it.
 func (s *Store) Write(fn func(*Tx)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tx := &Tx{State: s.state, replies: &s.replies}
+	s.writing.Lock()
+	defer s.writing.Unlock()
+	s.mu.RLock()
+	tx := &Tx{State: s.state, replies: &s.replies, mu: &s.mu}
+	defer tx.release()
 	fn(tx)
 	if tx.entry.Change == nil && tx.entry.Reply == nil {
 		return

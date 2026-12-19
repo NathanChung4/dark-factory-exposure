@@ -145,6 +145,8 @@ func (s *Store) Import(data []byte) error {
 	if err != nil {
 		return err
 	}
+	s.writing.Lock()
+	defer s.writing.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.journal.Replace([][]byte{entry}); err != nil {
