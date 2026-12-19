@@ -1,10 +1,12 @@
 """§2 and Plans: plans in time, and with the rules kept, when releases require each other closely.
-What is asked of the hardest fleets is D33, and of the starting policy D34.
+What is asked of the hardest fleets is D33 and D35, and of the starting policy D34.
 
 300 deployments run 30 packages each, 100 packages have 30 releases each, there are 600
 advisories, and every release requires others of its block of 30, up to the ten allowed. One
 upgrade then moves many packages, or cannot be made at all."""
 import random
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -12,12 +14,12 @@ import starting_policy
 from model import Model
 from support import (FEED, LIMIT, OPS, REPORT, SCANNER, Service, advisory, deployment, ok,
                      team_token, together)
-from versions import CRANE, PLAIN
+from versions import CRANE, PLAIN, WREN
 
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
-HARD = {"same": 60, "different": 40}    # releases per package up to which no set is missed (D33)
 AIM = 0.6       # seconds for a plan at full volume (D33)
+READ = 0.1      # seconds for a read while a plan is worked out (S3-4a)
 
 
 def near(n, under, over):
@@ -105,13 +107,13 @@ def test_plans_with_many_requirements(request, policy, shape, ecosystem):
     assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
 
 
-def dense(svc, seed):
-    """Four deployments of the same 8 to 12 packages of 5 to 12 releases, each release requiring
+def dense(svc, seed, deployments=4):
+    """Some deployments of the same 8 to 12 packages of 5 to 12 releases, each release requiring
     a few of the others within a narrow range: sets of up to twelve. Returns (model, packages)."""
     rng = random.Random(seed)
     count, releases, most = rng.choice([8, 10, 12]), rng.choice([5, 8, 12]), rng.choice([2, 3, 5])
     body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
-            "deployments": [deployment(f"d{n}", "t1", 1 + n) for n in range(4)],
+            "deployments": [deployment(f"d{n}", "t1", 1 + n % 5) for n in range(deployments)],
             "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
     ok(svc.reset(body), 204)
     model = Model(body)
@@ -134,7 +136,7 @@ def dense(svc, seed):
                         rng.randint(1, 100), 0, 0)
         ok(svc.post("/advisories", FEED, sent), 201)
         model.publish(sent)
-    for n in range(4):
+    for n in range(deployments):
         running = {name: text(rng.choice([0, 0, 1])) for name in names}
         ok(svc.scan(f"d{n}", running, 0))
         model.scan(f"d{n}", running, 0)
@@ -186,69 +188,208 @@ def test_the_same_question_gets_the_same_plan(svc, seed):
     assert all(plan == plans[0] for plan in plans)
 
 
-@pytest.mark.parametrize("seed", range(3))
-@pytest.mark.parametrize("others, releases, most, width", [
-    ("same", 30, 3, 11), ("same", 30, 5, 16), ("same", 50, 4, 19), ("same", 60, 4, 22),
-    ("same", 100, 4, 32), ("different", 30, 3, 11), ("different", 30, 5, 16),
-    ("different", 40, 4, 16), ("different", 50, 4, 19), ("different", 60, 4, 22),
-    ("different", 100, 4, 32), ("different", 100, 8, 53)])
-@pytest.mark.parametrize("runs", ["oldest", "mixed"])
-def test_a_planted_set_of_thirty(svc, runs, others, releases, most, width, seed):
-    """One deployment of 30 packages and one exposure. Requirements are random, but a set that
-    moves all 30 and keeps rule 3 is there by construction, so with slots to spare rule 4 wants
-    the exposure closed. The widths leave few other sets: the hardest ones to find. Either all
-    releases of a package require the same others, or each requires different ones, which ties
-    nearly every pair. Above HARD releases a missed set is a known departure (D33); a slow plan
-    or a broken rule 3 never is."""
-    rng = random.Random(f"{releases} {most} {width} {seed}")
+def missed_by(model, plan, ids, first, moves, slots=1000):
+    """(deployments that surely could still take the planted set `moves`, others left open).
+
+    The set surely joins the plan where the plan has nothing for the deployment, or only a part
+    of the set. Where it has something else, that may rightly be in the way."""
+    upgrades = starting_policy.upgrades_of(plan)
+    moved = {d: {p: v for e, p, v in upgrades if e == d} for d in ids}
+    still_open = [d for d in ids if first not in moved[d]]
+    missed = sum(moved[d].items() <= moves.items() and model.slots(
+        upgrades + [(d, p, v) for p, v in moves.items() if p not in moved[d]]) <= slots
+        for d in still_open)
+    return missed, len(still_open) - missed
+
+
+def planted(svc, rng, others, releases, most, width, runs="oldest", count=1, packages=30,
+            ecosystem=PLAIN):
+    """`count` deployments of the same packages and one advisory on the first. Requirements are
+    random, but a set that moves every package and keeps rule 3 is there by construction, for
+    each deployment, so with slots to spare rule 4 wants the exposures closed. The widths leave
+    few other sets: the hardest ones to find. Either all releases of a package require the same
+    `others`, or each requires "different" ones, which ties nearly every pair.
+
+    Plans once with 1,000 slots, and gives (deployments missed, seconds) once rule 3 is judged."""
     oldest = 4 if runs == "mixed" else 1        # the first release outside the advisory
+    ids = [f"d{n}" for n in range(1, count + 1)]
     body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
-            "deployments": [deployment("d1", "t1", 3)],
+            "deployments": [deployment(d, "t1", 3) for d in ids],
             "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
     ok(svc.reset(body), 204)
     model = Model(body)
-    names = [(PLAIN, f"p{i}") for i in range(BLOCK)]
-    planted = [rng.randrange(oldest, releases) for _ in names]
+
+    def text(n):
+        return f"1.{n}.0" if ecosystem == PLAIN else f"1.{n}"
+    names = [(ecosystem, f"p{i}") for i in range(packages)]
+    goal = [rng.randrange(oldest, releases) for _ in names]
     calls = []
     for i, name in enumerate(names):
-        rest = [j for j in range(BLOCK) if j != i]
+        rest = [j for j in range(packages) if j != i]
         always = rng.sample(rest, most)
         for n in range(releases):
             wants = []
             for j in always if others == "same" else rng.sample(rest, most):
-                if n == planted[i]:             # a range that the planted set meets
-                    low = rng.randint(max(0, planted[j] - width + 1), planted[j])
+                if n == goal[i]:                # a range that the planted set meets
+                    low = rng.randint(max(0, goal[j] - width + 1), goal[j])
                 else:
                     low = rng.randint(0, releases - 1)
-                wants.append((f"p{j}", f"1.{low}.0", f"1.{low + width}.0"))
-            model.release(name, f"1.{n}.0", 0, wants)
+                wants.append((f"p{j}", text(low), text(low + width)))
+            model.release(name, text(n), 0, wants)
             calls.append(lambda name=name, n=n, wants=wants: svc.release(
-                name, f"1.{n}.0", 0, requires=wants))
+                name, text(n), 0, requires=wants))
     for answer in together(calls, width=8):
         ok(answer, 201)
-    sent = advisory("A1", names[0], [(None, f"1.{oldest}.0")], 90, 0, 0)
+    sent = advisory("A1", names[0], [(None, text(oldest))], 90, 0, 0)
     ok(svc.post("/advisories", FEED, sent), 201)
     model.publish(sent)
-    running = {name: f"1.{rng.randrange(oldest)}.0" for name in names}
-    ok(svc.scan("d1", running, 0))
-    model.scan("d1", running, 0)
-    moves = {name: f"1.{n}.0" for name, n in zip(names, planted)}
-    assert not model.broken("d1", moves)        # the set is a set
+    moves = {name: text(n) for name, n in zip(names, goal)}
+    for d in ids:
+        running = {name: text(rng.randrange(oldest)) for name in names}
+        ok(svc.scan(d, running, 0))
+        model.scan(d, running, 0)
+        assert not model.broken(d, moves)       # the set is a set
     plan, took = svc.timed_plan(0, 1000)
     model.check_plan(plan, 0, 1000, sets=False)
-    closed = "p0" in {up["package"] for up in plan["upgrades"]}
-    missed = f"{len(plan['upgrades'])} upgrades, and a set of 30 would close the exposure"
-    REPORT.append(f"planted, runs {runs}, {others} others, {releases} releases, {most} requirements, "
-                  f"width {width}, {seed}: {took:.3f} s, {'closed' if closed else missed}")
-    assert closed or releases > HARD[others], f"{missed} ({took:.2f} s)"
+    missed, unsure = missed_by(model, plan, ids, names[0], moves)
+    REPORT.append(f"planted, {count} of {packages} {ecosystem} packages, runs {runs}, {others} "
+                  f"others, {releases} releases, {most} requirements, width {width}: "
+                  f"{took:.3f} s, {missed} missed, {unsure} open beside other upgrades")
+    return missed, took
+
+
+def judge(others, missed, took, count=1):
+    """What D35 asks of a planted set of 30."""
+    assert others == "different" or not missed, f"{missed} of {count} missed ({took:.2f} s)"
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
-    if not closed:
-        pytest.xfail(f"D33: {missed}")
+    if missed:
+        pytest.xfail(f"D35: {missed} of {count} deployments could still close the exposure")
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("others, releases, most, width", [
+    ("same", 30, 3, 11), ("same", 30, 5, 16), ("same", 50, 4, 19), ("same", 60, 4, 22),
+    ("different", 30, 3, 11), ("different", 30, 5, 16), ("different", 40, 4, 16),
+    ("different", 50, 4, 19), ("different", 60, 4, 22), ("different", 100, 4, 32),
+    ("different", 100, 8, 53)])
+@pytest.mark.parametrize("runs", ["oldest", "mixed"])
+def test_a_planted_set_of_thirty(svc, runs, others, releases, most, width, seed):
+    rng = random.Random(f"{releases} {most} {width} {seed}")
+    judge(others, *planted(svc, rng, others, releases, most, width, runs))
+
+
+@pytest.mark.parametrize("seed", range(2))
+def test_a_planted_set_with_a_hundred_releases(svc, seed):
+    """Larger than D35 names even where the others are the same: only time and rule 3 count."""
+    rng = random.Random(f"100 4 32 {seed}")
+    judge("different", *planted(svc, rng, "same", 100, 4, 32))
 
 
 @pytest.mark.parametrize("runs, seed", [("mixed", 24), ("oldest", 28), ("oldest", 39),
                                         ("oldest", 82)])
 def test_the_hardest_planted_sets(svc, runs, seed):
-    """Fleets on which a search that stops early was seen to miss the set. One deployment, 30
-    releases: a size where D33 allows no miss."""
-    test_a_planted_set_of_thirty(svc, runs, "different", 30, 3, 11, seed)
+    """Fleets on which the search was seen to stop before it found the set."""
+    rng = random.Random(f"30 3 11 {seed}")
+    judge("different", *planted(svc, rng, "different", 30, 3, 11, runs))
+
+
+@pytest.mark.parametrize("ecosystem, count", [(PLAIN, 5), (PLAIN, 33), (CRANE, 33), (CRANE, 300)])
+@pytest.mark.parametrize("others, releases, most, width", [
+    ("same", 60, 4, 22), ("different", 30, 3, 11), ("different", 40, 4, 16)])
+def test_a_planted_set_for_many_deployments(svc, others, releases, most, width, ecosystem, count):
+    """Each deployment runs a list of its own, which all count against one plan's time."""
+    rng = random.Random(f"{others} {releases} {count}")
+    judge(others, *planted(svc, rng, others, releases, most, width, "mixed", count,
+                           ecosystem=ecosystem), count)
+
+
+@pytest.mark.parametrize("seed", range(200, 206))
+@pytest.mark.parametrize("count", [60, 300])
+def test_dense_requirements_on_many_deployments(svc, count, seed):
+    """D35: sets of up to 12 packages of up to 12 releases are never missed, however many
+    deployments there are."""
+    model, _ = dense(svc, seed, count)
+    plan, took = svc.timed_plan(0, 1000)
+    model.check_plan(plan, 0, 1000)
+    assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
+
+
+def reads(svc, least, until=None):
+    """The seconds of every read of eight readers, for `least` seconds and until `until` is done."""
+    end = time.perf_counter() + least
+
+    def reader():
+        took = []
+        while time.perf_counter() < end or (until and not until.done()):
+            began = time.perf_counter()
+            svc.summary()
+            took.append(time.perf_counter() - began)
+        return took
+    return [t for each in together([reader] * 8, width=8) for t in each]
+
+
+@pytest.mark.parametrize("seed", range(2))
+@pytest.mark.parametrize("releases, most, width", [(60, 8, 40), (60, 10, 40), (100, 10, 60)])
+def test_every_deployment_runs_its_own_versions(svc, releases, most, width, seed):
+    """300 deployments of the same 30 packages, each at old versions of its own, and one exposure
+    each. What runs fits with everything old. The newer releases require the same others as the
+    rest of their package, at random places, so thousands of upgrades bear on each other. One set
+    that closes every exposure is there by construction.
+
+    The rules are judged first, then the time of the plan and of the reads during it."""
+    rng = random.Random(f"own {releases} {most} {width} {seed}")
+    body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
+            "deployments": [deployment(d, "t1", 1 + n % 5) for n, d in enumerate(DEPLOYMENTS)],
+            "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
+    ok(svc.reset(body), 204)
+    model = Model(body)
+    names = [(WREN, f"p{i}") for i in range(BLOCK)]
+    old = releases // 3                         # the first release outside the advisory
+    goal = [rng.randrange(releases // 2, releases) for _ in names]
+    calls = []
+    for i, name in enumerate(names):
+        others = rng.sample([j for j in range(BLOCK) if j != i], most)
+        for n in range(releases):
+            wants = []
+            for j in others:
+                if n < old:
+                    low, high = 0, max(old, width)
+                else:
+                    low = max(0, (goal[j] if n == goal[i] else rng.randrange(1, releases))
+                              - rng.randrange(width))
+                    high = low + width
+                wants.append((f"p{j}", f"1.{low}.0" if low else None,
+                              f"1.{high}.0" if high < releases else None))
+            model.release(name, f"1.{n}.0", 0, wants)
+            calls.append(lambda name=name, n=n, wants=wants: svc.release(
+                name, f"1.{n}.0", 0, requires=wants))
+    for answer in together(calls, width=8):
+        ok(answer, 201)
+    sent = advisory("A1", names[0], [(None, f"1.{old}.0")], 90, 0, 0)
+    ok(svc.post("/advisories", FEED, sent), 201)
+    model.publish(sent)
+    moves = {name: f"1.{n}.0" for name, n in zip(names, goal)}
+    for d in DEPLOYMENTS:
+        running = {name: f"1.{rng.randrange(old)}.0" for name in names}
+        ok(svc.scan(d, running, 0))
+        model.scan(d, running, 0)
+    assert not model.broken(DEPLOYMENTS[0], moves)      # the set is a set
+    slowest, sizes = 0, []
+    for day, slots in enumerate((1000, 300)):
+        plan, took = svc.timed_plan(day, slots)
+        slowest = max(slowest, took)
+        model.day = day
+        model.check_plan(plan, day, slots, sets=False)
+        sizes.append(len(plan["upgrades"]))
+        missed, _ = missed_by(model, plan, DEPLOYMENTS, names[0], moves, slots)
+        assert releases > 60 or not missed, f"D35: {missed} of 300 missed ({took:.2f} s)"
+    what = f"own versions, {releases} releases, {most} requirements, width {width}:"
+    REPORT.append(f"{what} slowest plan {slowest:.3f} s; upgrades {sizes}")
+    alone = max(reads(svc, 0.5))
+    with ThreadPoolExecutor(1) as pool:
+        plan = pool.submit(svc.timed_plan, 2, 1000)
+        during = max(reads(svc, 0.5, plan))     # each also held to the 1 s of §2
+        slowest = max(slowest, plan.result()[1])
+    REPORT.append(f"{what} slowest read {during:.3f} s during a plan, {alone:.3f} s alone")
+    assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
+    assert during <= max(READ, 2 * alone), f"a read waited {during:.2f} s for a plan"
