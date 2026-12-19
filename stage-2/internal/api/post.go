@@ -19,7 +19,13 @@ type endpoint struct {
 	// find refuses a path id that names nothing. It is nil when the path has none.
 	find func(state *store.State, id string) *apiError
 	// parse validates a body.
-	parse func(body any, id string) (command, *apiError)
+	parse func(body any, req request) (command, *apiError)
+}
+
+// request is what a body is read with: the path's id and who sent it.
+type request struct {
+	id     string
+	caller store.Caller
 }
 
 // command is a validated request, waiting for the checks that need state.
@@ -73,7 +79,7 @@ func (s *Server) post(e endpoint) func(http.ResponseWriter, *http.Request, strin
 				if err != nil {
 					return nil, invalid(err.Error())
 				}
-				cmd, refusal := e.parse(value, id)
+				cmd, refusal := e.parse(value, request{id, caller})
 				switch {
 				case refusal != nil:
 					return nil, refusal

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"exposure/internal/store"
+	"exposure/internal/version"
 )
 
 const (
@@ -48,6 +49,12 @@ func pageQuery(values url.Values) (store.ExposureQuery, *apiError) {
 			return query, invalid("limit must be an integer from 1 to 500")
 		}
 		query.Limit = limit
+	}
+	if values.Has("ecosystem") {
+		if _, err := version.ParseEcosystem(values.Get("ecosystem")); err != nil {
+			return query, invalid("ecosystem must be plain, wren, heron or crane")
+		}
+		query.Ecosystem = values.Get("ecosystem")
 	}
 	if values.Has("after") {
 		deployment, advisory, _ := strings.Cut(values.Get("after"), "/")

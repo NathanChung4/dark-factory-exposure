@@ -17,19 +17,19 @@ func (s *State) Planned(day int64) bool {
 // PlanInput gathers what a plan for the day is decided from. Lists are in a
 // fixed order, so that equal states give equal plans.
 func (s *State) PlanInput(day, slots int64) planner.Input {
-	in := planner.Input{Day: day, Slots: slots, Releases: make(map[string][]planner.Release, len(s.releases))}
-	for name, versions := range s.releases {
-		list := make([]planner.Release, 0, len(versions))
-		for _, v := range slices.SortedFunc(maps.Keys(versions), version.Version.Compare) {
-			list = append(list, planner.Release{Version: v, Day: versions[v]})
+	in := planner.Input{Day: day, Slots: slots, Releases: make(map[version.Package][]planner.Release, len(s.releases))}
+	for id := range s.releases {
+		var list []planner.Release
+		for _, r := range s.orderedReleases(id) {
+			list = append(list, planner.Release{Version: r.version, Day: r.day, Yanked: r.yanked != nil})
 		}
-		in.Releases[name] = list
+		in.Releases[id] = list
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.advisories)) {
 		a := s.advisories[id]
 		in.Advisories = append(in.Advisories, planner.Advisory{
 			ID:           id,
-			Package:      a.doc.Package,
+			Package:      a.pkg,
 			Ranges:       a.ranges,
 			Severity:     a.doc.Severity,
 			Likelihood:   a.doc.Likelihood,
@@ -39,21 +39,33 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 	}
 	for _, id := range s.deploymentIDs {
 		d := s.deployments[id]
+		var freezes []planner.Freeze
+		for _, f := range d.freezes {
+			freezes = append(freezes, planner.Freeze{From: f.From, Until: f.Until})
+		}
 		in.Deployments = append(in.Deployments, planner.Deployment{
 			ID:          id,
 			Criticality: d.criticality,
 			Windows:     d.windows,
+			Freezes:     freezes,
 			Packages:    d.packages,
 		})
 		for _, e := range d.exposures {
 			in.Exposures = append(in.Exposures, planner.Exposure{
 				DeploymentID: id,
 				AdvisoryID:   e.Advisory,
-				Package:      s.advisories[e.Advisory].doc.Package,
+				Package:      s.advisories[e.Advisory].pkg,
 				OpenedDay:    e.Opened,
 				FixBy:        e.FixBy,
 			})
 		}
 	}
 	return in
+}
+
+// orderedReleases returns a package's releases, oldest version first.
+func (s *State) orderedReleases(id version.Package) []*released {
+	return slices.SortedFunc(maps.Values(s.releases[id]), func(a, b *released) int {
+		return a.version.Compare(b.version)
+	})
 }

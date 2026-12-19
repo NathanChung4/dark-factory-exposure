@@ -48,6 +48,8 @@ func (s *Server) routes() []route {
 		{"GET", "/exposures", s.get(store.Team|store.Ops, readExposures)},
 		{"GET", "/summary", s.get(store.Ops, readSummary)},
 		{"POST", "/plans", s.post(s.plans())},
+		{"POST", "/yanks", s.post(s.yanks())},
+		{"POST", "/freezes", s.post(s.freezes())},
 	}
 }
 

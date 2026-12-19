@@ -13,10 +13,10 @@ type State struct {
 
 	tokens        tokens
 	deployments   map[string]*deployment
-	deploymentIDs []string                             // sorted
-	releases      map[string]map[version.Version]int64 // package to version to release day
+	deploymentIDs []string                                 // sorted
+	releases      map[version.Package]map[string]*released // by version key
 	advisories    map[string]*advisory
-	byPackage     map[string][]*advisory
+	byPackage     map[version.Package][]*advisory
 	plans         map[int64]Plan // by day
 }
 
@@ -25,18 +25,24 @@ type deployment struct {
 	team        string
 	criticality int64
 	windows     []int64
-	packages    map[string]version.Version // as last scanned
+	packages    map[version.Package]version.Version // as last scanned
 	lastScan    *int64
 	exposures   []exposure // open ones, by advisory id
+	freezes     []freeze
+}
+
+type freeze struct {
+	From  int64 `json:"from"`
+	Until int64 `json:"until"`
 }
 
 func newState(f Fleet) *State {
 	s := &State{
 		tokens:      newTokens(),
 		deployments: make(map[string]*deployment, len(f.Deployments)),
-		releases:    map[string]map[version.Version]int64{},
+		releases:    map[version.Package]map[string]*released{},
 		advisories:  map[string]*advisory{},
-		byPackage:   map[string][]*advisory{},
+		byPackage:   map[version.Package][]*advisory{},
 		plans:       map[int64]Plan{},
 	}
 	for _, team := range f.Teams {
@@ -82,8 +88,8 @@ func (s *State) DeploymentTeam(id string) (string, bool) {
 
 func (d *deployment) document() Deployment {
 	packages := make([]Package, 0, len(d.packages))
-	for _, name := range slices.Sorted(maps.Keys(d.packages)) {
-		packages = append(packages, Package{name, d.packages[name].String()})
+	for _, id := range sortedPackages(d.packages) {
+		packages = append(packages, Package{string(id.Ecosystem), id.Name, d.packages[id].String()})
 	}
 	return Deployment{
 		DeploymentID: d.id,
@@ -93,4 +99,9 @@ func (d *deployment) document() Deployment {
 		Packages:     packages,
 		LastScanDay:  d.lastScan,
 	}
+}
+
+// sortedPackages returns the keys in ecosystem then name order.
+func sortedPackages[V any](byPackage map[version.Package]V) []version.Package {
+	return slices.SortedFunc(maps.Keys(byPackage), version.Package.Compare)
 }

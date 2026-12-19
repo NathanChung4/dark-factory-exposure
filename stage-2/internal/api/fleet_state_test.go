@@ -127,7 +127,7 @@ func TestPlans(t *testing.T) {
 	s.post(422, "/plans", "ops", `{"day":7,"slots":1001}`)
 	// Day 7 is a Monday of the fleet's week: only d1's windows include day 7 (0).
 	first := s.expect(201, "POST", "/plans", "ops", "p", `{"day":7,"slots":12}`)
-	want := `{"plan":{"day":7,"slots":12,"upgrades":[{"deployment_id":"d1","package":"libz","version":"2.0.0"}]}}`
+	want := `{"plan":{"day":7,"slots":12,"upgrades":[{"deployment_id":"d1","ecosystem":"plain","package":"libz","version":"2.0.0"}]}}`
 	if first != want {
 		t.Fatalf("plan %s", first)
 	}

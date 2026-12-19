@@ -20,7 +20,7 @@ func TestAdvisories(t *testing.T) {
 	} {
 		s.post(422, "/advisories", "feed", body)
 	}
-	want := `{"advisory":{"advisory_id":"A1","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"1.2.0"}],"severity":75,"likelihood":120,"published_day":3,"exploited_day":null}}`
+	want := `{"advisory":{"advisory_id":"A1","ecosystem":"plain","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"1.2.0"}],"severity":75,"likelihood":120,"published_day":3,"exploited_day":null}}`
 	if got := s.post(201, "/advisories", "feed", advisory); got != want {
 		t.Fatalf("published %s", got)
 	}
@@ -56,7 +56,7 @@ func TestScansAndChanges(t *testing.T) {
 	s.post(422, "/deployments/d1/scans", "scan", `{"day":4,"packages":[{"package":"abc","version":"2.0.0"},{"package":"abc","version":"2.0.0"}]}`)
 	s.refused(409, "unknown_release", "POST", "/deployments/d1/scans", "scan", "a", `{"day":4,"packages":[{"package":"abc","version":"9.0.0"}]}`)
 	got := s.post(200, "/deployments/d1/scans", "scan", scan)
-	if !strings.Contains(got, `"packages":[{"package":"abc","version":"2.0.0"},{"package":"zlib","version":"1.0.0"}],"last_scan_day":4`) {
+	if !strings.Contains(got, `"packages":[{"ecosystem":"plain","package":"abc","version":"2.0.0"},{"ecosystem":"plain","package":"zlib","version":"1.0.0"}],"last_scan_day":4`) {
 		t.Fatalf("scanned %s", got)
 	}
 

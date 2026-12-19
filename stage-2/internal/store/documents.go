@@ -1,6 +1,12 @@
 package store
 
+import "exposure/internal/version"
+
 // The types here are the JSON forms shared by the API, the journal and exports.
+//
+// Fields that stage 1 did not have are omitted when empty, so that a document a
+// stage-1 service exported still encodes as it did and passes its digest. The
+// service itself never leaves an ecosystem empty.
 
 // Fleet is what a reset provides.
 type Fleet struct {
@@ -25,11 +31,13 @@ type FleetDeployment struct {
 	Windows      []int64 `json:"windows"`
 }
 
-// Release is a published version of a package.
+// Release is a published version of a package. A yank is told the same way, with
+// the day of the yank.
 type Release struct {
-	Package string `json:"package"`
-	Version string `json:"version"`
-	Day     int64  `json:"day"`
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Package   string `json:"package"`
+	Version   string `json:"version"`
+	Day       int64  `json:"day"`
 }
 
 // Range is a half-open range of versions; a nil end is unbounded.
@@ -41,6 +49,7 @@ type Range struct {
 // Advisory is a published advisory.
 type Advisory struct {
 	ID           string  `json:"advisory_id"`
+	Ecosystem    string  `json:"ecosystem,omitempty"`
 	Package      string  `json:"package"`
 	Ranges       []Range `json:"ranges"`
 	Severity     int64   `json:"severity"`
@@ -51,8 +60,9 @@ type Advisory struct {
 
 // Package is a package at the version a deployment runs.
 type Package struct {
-	Package string `json:"package"`
-	Version string `json:"version"`
+	Ecosystem string `json:"ecosystem,omitempty"`
+	Package   string `json:"package"`
+	Version   string `json:"version"`
 }
 
 // Deployment is a deployment with what its latest scan reported.
@@ -68,6 +78,7 @@ type Deployment struct {
 // Upgrade moves one package of one deployment to a newer version.
 type Upgrade struct {
 	DeploymentID string `json:"deployment_id"`
+	Ecosystem    string `json:"ecosystem,omitempty"`
 	Package      string `json:"package"`
 	Version      string `json:"version"`
 }
@@ -83,6 +94,7 @@ type Plan struct {
 type Exposure struct {
 	DeploymentID string `json:"deployment_id"`
 	AdvisoryID   string `json:"advisory_id"`
+	Ecosystem    string `json:"ecosystem"`
 	Package      string `json:"package"`
 	Version      string `json:"version"`
 	OpenedDay    int64  `json:"opened_day"`
@@ -98,4 +110,22 @@ type Summary struct {
 	Overdue       int64 `json:"overdue"`
 	ExploitedOpen int64 `json:"exploited_open"`
 	Risk          int64 `json:"risk"`
+}
+
+// Freeze keeps a deployment out of plans from From to Until, both included. Day
+// is when it was asked for.
+type Freeze struct {
+	DeploymentID string `json:"deployment_id"`
+	From         int64  `json:"from"`
+	Until        int64  `json:"until"`
+	Day          int64  `json:"day"`
+}
+
+// packageID names the package of a stored record, where an absent ecosystem is
+// plain.
+func packageID(ecosystem, name string) version.Package {
+	if ecosystem == "" {
+		return version.Package{Ecosystem: version.Plain, Name: name}
+	}
+	return version.Package{Ecosystem: version.Ecosystem(ecosystem), Name: name}
 }

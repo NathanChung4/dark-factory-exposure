@@ -12,6 +12,7 @@ const (
 type ExposureQuery struct {
 	Team       string // only this team's deployments
 	Deployment string // only this deployment
+	Ecosystem  string // only packages of this ecosystem
 	// AfterDeployment and AfterAdvisory name the position the page follows.
 	AfterDeployment, AfterAdvisory string
 	Limit                          int
@@ -36,6 +37,9 @@ func (s *State) Exposures(q ExposureQuery) (page []Exposure, more bool) {
 			list = list[i:]
 		}
 		for _, e := range list {
+			if q.Ecosystem != "" && string(s.advisories[e.Advisory].pkg.Ecosystem) != q.Ecosystem {
+				continue
+			}
 			if len(page) == q.Limit {
 				return page, true
 			}
@@ -50,8 +54,9 @@ func (s *State) exposureView(d *deployment, e exposure) Exposure {
 	return Exposure{
 		DeploymentID: d.id,
 		AdvisoryID:   e.Advisory,
+		Ecosystem:    a.doc.Ecosystem,
 		Package:      a.doc.Package,
-		Version:      d.packages[a.doc.Package].String(),
+		Version:      d.packages[a.pkg].String(),
 		OpenedDay:    e.Opened,
 		FixBy:        e.FixBy,
 		Exploited:    a.doc.ExploitedDay != nil,

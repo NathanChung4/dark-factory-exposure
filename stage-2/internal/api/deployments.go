@@ -46,7 +46,8 @@ func (s *Server) scans() endpoint {
 		allow:  store.Scanner,
 		status: http.StatusOK,
 		find:   findDeployment,
-		parse: func(value any, id string) (command, *apiError) {
+		parse: func(value any, req request) (command, *apiError) {
+			id := req.id
 			var c check
 			body := c.object(value, "day", "packages")
 			day := body.day()
@@ -54,15 +55,18 @@ func (s *Server) scans() endpoint {
 			listed := unique{c: &c, what: "a package"}
 			var running []release
 			for _, item := range body.list("packages") {
-				entry := c.object(item, "package", "version")
-				r := release{entry.matching("package", packageName), entry.version("version")}
-				listed.add(r.name)
+				entry := c.object(item, "ecosystem", "package", "version")
+				pkg := entry.pkg()
+				r := release{pkg, entry.version("version", pkg.Ecosystem)}
+				listed.add(string(pkg.Ecosystem) + " " + pkg.Name)
 				running = append(running, r)
-				scan.Packages = append(scan.Packages, store.Package{Package: r.name, Version: r.version.String()})
+				scan.Packages = append(scan.Packages, store.Package{
+					Ecosystem: string(pkg.Ecosystem), Package: pkg.Name, Version: r.version.String(),
+				})
 			}
 			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {
 				for _, r := range running {
-					if !tx.State.Released(r.name, r.version) {
+					if _, _, ok := tx.State.Released(r.pkg, r.version); !ok {
 						return nil, conflict("unknown_release", "that package and version are not released")
 					}
 				}
@@ -77,7 +81,8 @@ func (s *Server) amendments() endpoint {
 		allow:  store.Ops,
 		status: http.StatusOK,
 		find:   findDeployment,
-		parse: func(value any, id string) (command, *apiError) {
+		parse: func(value any, req request) (command, *apiError) {
+			id := req.id
 			var c check
 			body := c.object(value, "day", "criticality", "windows")
 			day := body.day()

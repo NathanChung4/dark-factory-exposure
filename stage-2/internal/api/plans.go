@@ -12,7 +12,7 @@ func (s *Server) plans() endpoint {
 	return endpoint{
 		allow:  store.Ops,
 		status: http.StatusCreated,
-		parse: func(value any, _ string) (command, *apiError) {
+		parse: func(value any, _ request) (command, *apiError) {
 			var c check
 			body := c.object(value, "day", "slots")
 			day, slots := body.day(), body.integer("slots", 0, maxSlots)
@@ -24,7 +24,8 @@ func (s *Server) plans() endpoint {
 				for _, u := range s.policy(tx.State.PlanInput(day, slots)) {
 					plan.Upgrades = append(plan.Upgrades, store.Upgrade{
 						DeploymentID: u.DeploymentID,
-						Package:      u.Package,
+						Ecosystem:    string(u.Package.Ecosystem),
+						Package:      u.Package.Name,
 						Version:      u.Version.String(),
 					})
 				}

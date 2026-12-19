@@ -38,7 +38,7 @@ type snapshot struct {
 	OpsToken     string               `json:"ops_token"`
 	HeldTokens   []string             `json:"held_tokens"`
 	Deployments  []deploymentSnapshot `json:"deployments"`
-	Releases     []Release            `json:"releases"`
+	Releases     []releaseSnapshot    `json:"releases"`
 	Advisories   []Advisory           `json:"advisories"`
 	Plans        []Plan               `json:"plans"`
 }
@@ -46,6 +46,12 @@ type snapshot struct {
 type deploymentSnapshot struct {
 	Deployment
 	Exposures []exposure `json:"exposures"`
+	Freezes   []freeze   `json:"freezes,omitempty"`
+}
+
+type releaseSnapshot struct {
+	Release
+	YankedDay *int64 `json:"yanked_day,omitempty"`
 }
 
 // Export returns the document from which Import restores the store.
@@ -146,7 +152,7 @@ func (s *State) snapshot() snapshot {
 		OpsToken:     s.tokens.current[Caller{Role: Ops}],
 		HeldTokens:   slices.Sorted(maps.Keys(s.tokens.held)),
 		Deployments:  []deploymentSnapshot{},
-		Releases:     []Release{},
+		Releases:     []releaseSnapshot{},
 		Advisories:   []Advisory{},
 		Plans:        []Plan{},
 	}
@@ -158,11 +164,12 @@ func (s *State) snapshot() snapshot {
 	slices.SortFunc(shot.Teams, func(a, b TeamToken) int { return cmp.Compare(a.TeamID, b.TeamID) })
 	for _, id := range s.deploymentIDs {
 		d := s.deployments[id]
-		shot.Deployments = append(shot.Deployments, deploymentSnapshot{d.document(), d.exposures})
+		shot.Deployments = append(shot.Deployments, deploymentSnapshot{d.document(), d.exposures, d.freezes})
 	}
-	for _, name := range slices.Sorted(maps.Keys(s.releases)) {
-		for _, v := range slices.SortedFunc(maps.Keys(s.releases[name]), version.Version.Compare) {
-			shot.Releases = append(shot.Releases, Release{name, v.String(), s.releases[name][v]})
+	for _, id := range sortedPackages(s.releases) {
+		for _, r := range s.orderedReleases(id) {
+			release := Release{string(id.Ecosystem), id.Name, r.version.String(), r.day}
+			shot.Releases = append(shot.Releases, releaseSnapshot{release, r.yanked})
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.advisories)) {
@@ -187,7 +194,12 @@ func (shot snapshot) restore() *State {
 		s.tokens.held[token] = true
 	}
 	for _, r := range shot.Releases {
-		s.release(r)
+		s.release(r.Release)
+		if r.YankedDay != nil {
+			yank := r.Release
+			yank.Day = *r.YankedDay
+			s.yank(yank)
+		}
 	}
 	for _, a := range shot.Advisories {
 		s.publish(a)
@@ -198,17 +210,22 @@ func (shot snapshot) restore() *State {
 			team:        d.TeamID,
 			criticality: d.Criticality,
 			windows:     d.Windows,
-			packages:    make(map[string]version.Version, len(d.Packages)),
+			packages:    make(map[version.Package]version.Version, len(d.Packages)),
 			lastScan:    d.LastScanDay,
 			exposures:   d.Exposures,
+			freezes:     d.Freezes,
 		}
 		for _, p := range d.Packages {
-			restored.packages[p.Package] = mustParse(p.Version)
+			id := packageID(p.Ecosystem, p.Package)
+			restored.packages[id] = mustParse(id.Ecosystem, p.Version)
 		}
 		s.deployments[restored.id] = restored
 		s.deploymentIDs = append(s.deploymentIDs, restored.id)
 	}
 	for _, p := range shot.Plans {
+		for i, u := range p.Upgrades {
+			p.Upgrades[i].Ecosystem = string(packageID(u.Ecosystem, u.Package).Ecosystem)
+		}
 		s.plans[p.Day] = p
 	}
 	return s

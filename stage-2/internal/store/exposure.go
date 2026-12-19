@@ -18,22 +18,25 @@ type exposure struct {
 
 type advisory struct {
 	doc    Advisory
+	pkg    version.Package
 	ranges []version.Range
 }
 
 func newAdvisory(doc Advisory) *advisory {
-	a := &advisory{doc: doc, ranges: make([]version.Range, len(doc.Ranges))}
+	id := packageID(doc.Ecosystem, doc.Package)
+	doc.Ecosystem = string(id.Ecosystem)
+	a := &advisory{doc: doc, pkg: id, ranges: make([]version.Range, len(doc.Ranges))}
 	for i, r := range doc.Ranges {
-		a.ranges[i] = version.Range{Introduced: bound(r.Introduced), Fixed: bound(r.Fixed)}
+		a.ranges[i] = version.Range{Introduced: bound(id.Ecosystem, r.Introduced), Fixed: bound(id.Ecosystem, r.Fixed)}
 	}
 	return a
 }
 
-func bound(text *string) *version.Version {
+func bound(ecosystem version.Ecosystem, text *string) *version.Version {
 	if text == nil {
 		return nil
 	}
-	v := mustParse(*text)
+	v := mustParse(ecosystem, *text)
 	return &v
 }
 
@@ -57,7 +60,7 @@ func (a *advisory) open(day int64) exposure {
 
 // affects reports whether the deployment is exposed to the advisory.
 func (a *advisory) affects(d *deployment) bool {
-	v, runs := d.packages[a.doc.Package]
+	v, runs := d.packages[a.pkg]
 	return runs && version.Inside(v, a.ranges)
 }
 
@@ -70,7 +73,7 @@ func findExposure(list []exposure, advisoryID string) (int, bool) {
 func (s *State) publish(doc Advisory) {
 	a := newAdvisory(doc)
 	s.advisories[doc.ID] = a
-	s.byPackage[doc.Package] = append(s.byPackage[doc.Package], a)
+	s.byPackage[a.pkg] = append(s.byPackage[a.pkg], a)
 	for _, d := range s.deployments {
 		if a.affects(d) {
 			i, _ := findExposure(d.exposures, doc.ID)
@@ -83,16 +86,17 @@ func (s *State) publish(doc Advisory) {
 // hold and opening the new ones. One that goes on holding is left as it was.
 func (s *State) scan(scan Scan) {
 	d := s.deployments[scan.DeploymentID]
-	d.packages = make(map[string]version.Version, len(scan.Packages))
+	d.packages = make(map[version.Package]version.Version, len(scan.Packages))
 	for _, p := range scan.Packages {
-		d.packages[p.Package] = mustParse(p.Version)
+		id := packageID(p.Ecosystem, p.Package)
+		d.packages[id] = mustParse(id.Ecosystem, p.Version)
 	}
 	day := s.Day
 	d.lastScan = &day
 
 	var next []exposure
-	for name := range d.packages {
-		for _, a := range s.byPackage[name] {
+	for id := range d.packages {
+		for _, a := range s.byPackage[id] {
 			if !a.affects(d) {
 				continue
 			}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"exposure/internal/store"
+	"exposure/internal/version"
 )
 
 const maxRanges = 10
@@ -16,14 +17,16 @@ func (s *Server) advisories() endpoint {
 	return endpoint{
 		allow:  store.Feed,
 		status: http.StatusCreated,
-		parse: func(value any, _ string) (command, *apiError) {
+		parse: func(value any, _ request) (command, *apiError) {
 			var c check
-			body := c.object(value, "advisory_id", "package", "ranges", "severity", "likelihood", "day")
+			body := c.object(value, "advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "day")
 			day := body.day()
+			pkg := body.pkg()
 			advisory := store.Advisory{
 				ID:           body.matching("advisory_id", identifier),
-				Package:      body.matching("package", packageName),
-				Ranges:       ranges(body),
+				Ecosystem:    string(pkg.Ecosystem),
+				Package:      pkg.Name,
+				Ranges:       ranges(body, pkg.Ecosystem),
 				Severity:     body.integer("severity", 0, 100),
 				Likelihood:   body.integer("likelihood", 0, 1000),
 				PublishedDay: day,
@@ -39,7 +42,7 @@ func (s *Server) advisories() endpoint {
 	}
 }
 
-func ranges(body object) []store.Range {
+func ranges(body object, ecosystem version.Ecosystem) []store.Range {
 	list := body.list("ranges")
 	if len(list) < 1 || len(list) > maxRanges {
 		body.check.fail("ranges must hold 1 to 10 ranges")
@@ -48,7 +51,7 @@ func ranges(body object) []store.Range {
 	ranges := make([]store.Range, len(list))
 	for i, item := range list {
 		entry := body.check.object(item, "introduced", "fixed")
-		introduced, fixed := entry.bound("introduced"), entry.bound("fixed")
+		introduced, fixed := entry.bound("introduced", ecosystem), entry.bound("fixed", ecosystem)
 		if introduced != nil && fixed != nil && introduced.Compare(*fixed) >= 0 {
 			body.check.fail("introduced must be older than fixed")
 		}
@@ -76,7 +79,8 @@ func (s *Server) exploited() endpoint {
 		allow:  store.Feed,
 		status: http.StatusOK,
 		find:   findAdvisory,
-		parse: func(value any, id string) (command, *apiError) {
+		parse: func(value any, req request) (command, *apiError) {
+			id := req.id
 			var c check
 			day := c.object(value, "day").day()
 			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {

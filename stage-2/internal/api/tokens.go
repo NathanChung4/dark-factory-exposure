@@ -16,7 +16,7 @@ func (s *Server) tokens() endpoint {
 	return endpoint{
 		allow:  store.Ops,
 		status: http.StatusOK,
-		parse: func(value any, _ string) (command, *apiError) {
+		parse: func(value any, _ request) (command, *apiError) {
 			var c check
 			body := c.object(value, "role", "team_id", "token", "day")
 			change := store.TokenChange{Token: body.text("token")}

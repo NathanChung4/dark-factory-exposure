@@ -1,7 +1,5 @@
 package store
 
-import "exposure/internal/version"
-
 // Change is the effect of one accepted request. Exactly one field besides Day
 // is set.
 type Change struct {
@@ -14,6 +12,8 @@ type Change struct {
 	Scan      *Scan      `json:"scan,omitempty"`
 	Amendment *Amendment `json:"amendment,omitempty"`
 	Plan      *Plan      `json:"plan,omitempty"` // as decided, never recomputed
+	Yank      *Release   `json:"yank,omitempty"`
+	Freeze    *Freeze    `json:"freeze,omitempty"`
 }
 
 // Scan reports everything a deployment runs.
@@ -67,30 +67,12 @@ func (s *State) apply(c Change) {
 		s.amend(*c.Amendment)
 	case c.Plan != nil:
 		s.plans[c.Plan.Day] = *c.Plan
+	case c.Yank != nil:
+		s.yank(*c.Yank)
+	case c.Freeze != nil:
+		d := s.deployments[c.Freeze.DeploymentID]
+		d.freezes = append(d.freezes, freeze{c.Freeze.From, c.Freeze.Until})
 	}
-}
-
-func (s *State) release(r Release) {
-	v := mustParse(r.Version)
-	if s.releases[r.Package] == nil {
-		s.releases[r.Package] = map[version.Version]int64{}
-	}
-	s.releases[r.Package][v] = r.Day
-}
-
-// Released reports whether the package has released the version.
-func (s *State) Released(name string, v version.Version) bool {
-	_, ok := s.releases[name][v]
-	return ok
-}
-
-// mustParse reads a version that was validated before it was stored.
-func mustParse(text string) version.Version {
-	v, err := version.Parse(text)
-	if err != nil {
-		panic("store: stored version is invalid: " + text)
-	}
-	return v
 }
 
 func (s *State) amend(a Amendment) {
