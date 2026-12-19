@@ -328,7 +328,11 @@ def test_dense_requirements_on_many_deployments(svc, count, seed):
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
 
 
-def reads(url, least, until=None):
+# The summary of now, of a past day, and of a past day as it was known then (stage 4).
+WHEN = ({}, {"as_of": 0}, {"as_of": 0, "known": 0})
+
+
+def reads(url, least, until=None, when=WHEN[0]):
     """The slowest of fifty reads kept in flight for `least` seconds and until `until` is done."""
     readers = Service(url)                      # connections of their own, beside the plan's
     end = time.perf_counter() + least
@@ -337,7 +341,7 @@ def reads(url, least, until=None):
         slowest = 0
         while time.perf_counter() < end or (until and not until.done()):
             began = time.perf_counter()
-            readers.summary()                   # each also held to the 1 s of §2
+            readers.summary(**when)                   # each also held to the 1 s of §2
             slowest = max(slowest, time.perf_counter() - began)
         return slowest
     try:
@@ -346,24 +350,30 @@ def reads(url, least, until=None):
         readers.close()
 
 
-def plan_among_reads(svc, day, slots):
+def plan_among_reads(svc, day, slots, when=WHEN[0]):
     """(seconds of a plan with fifty reads in flight, the slowest read then, the slowest alone)"""
-    alone = reads(svc.base_url, 0.5)
+    alone = reads(svc.base_url, 0.5, when=when)
     with ThreadPoolExecutor(1) as pool:
         plan = pool.submit(lambda: time.sleep(0.1) or svc.timed_plan(day, slots))
-        during = reads(svc.base_url, 0.5, plan)
+        during = reads(svc.base_url, 0.5, plan, when)
         return plan.result()[1], during, alone
 
 
 def judge_times(svc, what, slowest, day, slots):
-    """The two limits for a plan, and the one for reads during it, as D36 and D37 set them."""
-    loaded, during, alone = plan_among_reads(svc, day, slots)
-    REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads in flight {loaded:.3f} s,"
-                  f" the slowest read {during:.3f} s, without a plan {alone:.3f} s")
-    assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
+    """The two limits for a plan, and the one for reads during it, as D36 and D37 set them, with
+    reads of each kind in `WHEN` beside a plan of its own."""
+    took = []
+    for n, when in enumerate(WHEN):
+        took.append(plan_among_reads(svc, day + n, slots, when))
+        REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads of {when or 'now'} in "
+                      f"flight {took[n][0]:.3f} s, the slowest read {took[n][1]:.3f} s, without a "
+                      f"plan {took[n][2]:.3f} s")
+    for when, (loaded, during, alone) in zip(WHEN, took):
+        assert loaded < LIMIT, (f"a plan took {loaded:.2f} s among reads of {when or 'now'}, the "
+                                f"limit is {LIMIT} s")
+        # fifty threads of this client add a delay of their own, which `alone` shows
+        assert during <= READ + alone, f"a read of {when or 'now'} waited {during:.2f} s for a plan"
     assert slowest <= ALONE, f"a plan took {slowest:.2f} s, D37 allows {ALONE} s"
-    # fifty threads of this client add a delay of their own, which `alone` shows
-    assert during <= READ + alone, f"a read waited {during:.2f} s for a plan"
 
 
 @pytest.mark.parametrize("seed", range(2))
