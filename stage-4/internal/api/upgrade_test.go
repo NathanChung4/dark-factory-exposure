@@ -1,0 +1,231 @@
+package api_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// testdata holds exports taken from stage-1 and stage-2 containers, and what each
+// service answered to the requests that made it.
+type recording struct {
+	Calls []struct {
+		Path, Token, Key, Body, Response string
+		Status                           int
+	}
+	Reads []struct{ Path, Token, Response string }
+}
+
+func load(t *testing.T, stage string) (document string, answers recording) {
+	t.Helper()
+	exported, err := os.ReadFile("testdata/" + stage + "-export.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorded, err := os.ReadFile("testdata/" + stage + "-answers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(recorded, &answers); err != nil {
+		t.Fatal(err)
+	}
+	return string(exported), answers
+}
+
+// plain parses an answer and removes each "ecosystem": "plain" from it, and
+// each "via", which is all that later stages add to what stage 1 said. Stage 1
+// releases require nothing, so every package is its own top level.
+func plain(t *testing.T, text string) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	var strip func(any)
+	strip = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if _, named := v["package"]; named {
+				if v["ecosystem"] != "plain" {
+					t.Errorf("a package without its ecosystem: %s", text)
+				}
+				delete(v, "ecosystem")
+				if via, exposure := v["via"]; exposure {
+					if !reflect.DeepEqual(via, []any{v["package"]}) {
+						t.Errorf("via %v for a package nothing requires: %s", via, text)
+					}
+					delete(v, "via")
+				}
+			}
+			for _, member := range v {
+				strip(member)
+			}
+		case []any:
+			for _, item := range v {
+				strip(item)
+			}
+		}
+	}
+	strip(value)
+	return value
+}
+
+func TestImportOfStage1(t *testing.T) {
+	document, answers := load(t, "stage1")
+	s := start(t)
+	s.expect(204, "POST", "/_test/import", "", "", document)
+
+	check := func() {
+		t.Helper()
+		for _, read := range answers.Reads {
+			var want any
+			if err := json.Unmarshal([]byte(read.Response), &want); err != nil {
+				t.Fatal(err)
+			}
+			if got := s.get(200, read.Path, read.Token); !reflect.DeepEqual(plain(t, got), want) {
+				t.Errorf("%s answers %s, stage 1 said %s", read.Path, got, read.Response)
+			}
+		}
+		// Completed requests are answered byte for byte, refusals too. A token
+		// that was replaced is no longer known.
+		for _, call := range answers.Calls {
+			token := map[string]string{"feed": "feed-2"}[call.Token]
+			if token == "" {
+				token = call.Token
+			}
+			status, got := s.call("POST", call.Path, token, call.Key, call.Body)
+			if status != call.Status || got != call.Response {
+				t.Errorf("%s key %s answers %d %s, stage 1 said %d %s", call.Path, call.Key, status, got, call.Status, call.Response)
+			}
+		}
+	}
+	check()
+
+	s.refused(409, "already_planned", "POST", "/plans", "ops", "n1", `{"day":9,"slots":1}`)
+	s.refused(409, "stale_time", "POST", "/plans", "ops", "n2", `{"day":8,"slots":1}`)
+	s.refused(409, "token_taken", "POST", "/tokens", "ops", "n3", `{"role":"feed","token":"feed","day":9}`)
+	s.refused(409, "token_taken", "POST", "/tokens", "ops", "n4", `{"team_id":"t2","token":"team-1","day":9}`)
+	s.refused(409, "already_released", "POST", "/releases", "feed-2", "n5", `{"package":"libz","version":"1.0.0","day":9}`)
+	s.refused(409, "already_exploited", "POST", "/advisories/A1/exploited", "feed-2", "n6", `{"day":9}`)
+	s.post(401, "/releases", "feed", `{"package":"libz","version":"9.0.0","day":9}`)
+
+	s.restart()
+	check()
+	again := s.get(200, "/_test/export", "")
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", again)
+	if got := other.get(200, "/_test/export", ""); got != again {
+		t.Errorf("export of the imported stage 1 state differs:\n%s\n%s", got, again)
+	}
+
+	// The quarter goes on: exposures keep their fix-by days.
+	before := s.exposures("", "ops")
+	s.post(201, "/plans", "ops", `{"day":10,"slots":5}`)
+	s.post(200, "/deployments/d1/scans", "scan", `{"day":10,"packages":[{"package":"libz","version":"1.0.0"},{"package":"abc","version":"1.0.0"}]}`)
+	if after := s.exposures("", "ops"); !reflect.DeepEqual(after, before) {
+		t.Errorf("exposures changed: %+v, were %+v", after, before)
+	}
+}
+
+func TestAlteredStage1DocumentIsRefused(t *testing.T) {
+	document, _ := load(t, "stage1")
+	s := start(t)
+	for _, altered := range []string{
+		strings.Replace(document, `"criticality":5`, `"criticality":4`, 1),
+		strings.Replace(document, `"package":"libz"`, `"package":"libz","ecosystem":"heron"`, 1),
+		strings.Replace(document, `"status":409`, `"status":201`, 1),
+		strings.Replace(document, `"day":`, `"freezes":[{"from":1,"until":2}],"day":`, 1),
+		document[:len(document)/2],
+	} {
+		if altered == document {
+			t.Fatal("alteration did not apply")
+		}
+		s.refused(422, "validation_failed", "POST", "/_test/import", "", "", altered)
+	}
+}
+
+// withoutVia parses an answer and removes each "via", which is all that stage 3
+// adds to an answer stage 2 gave.
+func withoutVia(t *testing.T, text string) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := value.(map[string]any); ok {
+		exposures, _ := answer["exposures"].([]any)
+		for _, e := range exposures {
+			delete(e.(map[string]any), "via")
+		}
+	}
+	return value
+}
+
+func TestImportOfStage2(t *testing.T) {
+	document, answers := load(t, "stage2")
+	s := start(t)
+	s.expect(204, "POST", "/_test/import", "", "", document)
+
+	// The past can be read from the last day the document records.
+	const last = 9
+	check := func(s *service, suffix string) {
+		t.Helper()
+		for _, read := range answers.Reads {
+			path := read.Path
+			if suffix != "" {
+				if strings.HasPrefix(path, "/advisories") {
+					continue
+				}
+				path += suffix
+			}
+			want := withoutVia(t, read.Response)
+			if got := s.get(200, path, read.Token); !reflect.DeepEqual(withoutVia(t, got), want) {
+				t.Errorf("%s answers %s, stage 2 said %s", path, got, read.Response)
+			}
+		}
+		s.refused(422, "validation_failed", "GET", "/summary?as_of=8", "ops", "", "")
+		for _, call := range answers.Calls {
+			token := map[string]string{"feed": "feed-2"}[call.Token]
+			if token == "" {
+				token = call.Token
+			}
+			status, got := s.call("POST", call.Path, token, call.Key, call.Body)
+			if status != call.Status || got != call.Response {
+				t.Errorf("%s key %s answers %d %s, stage 2 said %d %s", call.Path, call.Key, status, got, call.Status, call.Response)
+			}
+		}
+	}
+	check(s, "")
+	check(s, fmt.Sprint("?as_of=", last))
+
+	// Later days do not change what the import's last day looked like, also
+	// after a restart, and after moving the state on once more.
+	s.post(200, "/deployments/d1/scans", "scan", `{"day":15,"packages":[]}`)
+	s.post(200, "/deployments/d3/changes", "ops", `{"day":15,"criticality":5,"windows":[6]}`)
+	check(s, fmt.Sprint("?as_of=", last))
+	s.restart()
+	check(s, fmt.Sprint("?as_of=", last))
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", s.get(200, "/_test/export", ""))
+	check(other, fmt.Sprint("?as_of=", last))
+}
+
+func TestAlteredStage2DocumentIsRefused(t *testing.T) {
+	document, _ := load(t, "stage2")
+	s := start(t)
+	for _, altered := range []string{
+		strings.Replace(document, `"criticality":5`, `"criticality":4`, 1),
+		strings.Replace(document, `"day":`, `"since":3,"day":`, 1),
+		strings.Replace(document, `"day":`, `"lists":[],"day":`, 1),
+		strings.Replace(document, `"exposures":`, `"history":"","exposures":`, 1),
+		strings.Replace(document, `"format":"exposure-state-2"`, `"format":"exposure-state-3"`, 1),
+	} {
+		if altered == document {
+			t.Fatal("alteration did not apply")
+		}
+		s.refused(422, "validation_failed", "POST", "/_test/import", "", "", altered)
+	}
+}
