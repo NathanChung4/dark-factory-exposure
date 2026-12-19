@@ -18,9 +18,8 @@ const (
 	// over today is likely to be passed over again.
 	queueDays = 6.0
 	// A fix announced but not yet released would need a second upgrade of the
-	// same package. For this many days after such an advisory, an upgrade that
-	// leaves it open is worth only pendingDiscount of its value.
-	pendingDays     = 5
+	// same package, so while it is expected (see pendingDays) an upgrade that
+	// leaves its advisory open is worth only this share of its value.
 	pendingDiscount = 0.25
 	// ahead scales the value of an upgrade that closes nothing today but moves
 	// off versions a later advisory is likely to contain.
@@ -71,6 +70,7 @@ type offer struct {
 // board is the state of one plan being made.
 type board struct {
 	day, slots, used int64
+	pendingDays      int64
 	members          []*member // by deployment, then package
 	offers           offerHeap
 	targets          map[version.Package][]int // releases that hold a slot
@@ -79,6 +79,7 @@ type board struct {
 func newBoard(in Input) *board {
 	b := &board{day: in.Day, slots: max(0, in.Slots), targets: map[version.Package][]int{}}
 	catalog := newCatalog(&in)
+	b.pendingDays = pendingDays(catalog)
 	fixBy := make(map[pair]map[string]int64, len(in.Exposures))
 	for _, e := range in.Exposures {
 		key := pair{e.DeploymentID, e.Package}
@@ -161,7 +162,7 @@ func (b *board) worth(o *offer) float64 {
 	var sum float64
 	for _, m := range o.members {
 		if m.chosen < 0 {
-			sum += max(0, m.gain(o.target, b.day))
+			sum += max(0, b.gain(m, o.target))
 		}
 	}
 	return sum
@@ -185,7 +186,7 @@ func (b *board) fill() {
 		heap.Pop(&b.offers)
 		b.take(o.members[0].pkg, o.target)
 		for _, m := range o.members {
-			if m.chosen < 0 && m.gain(o.target, b.day) > 0 {
+			if m.chosen < 0 && b.gain(m, o.target) > 0 {
 				m.chosen = o.target
 			}
 		}
@@ -205,13 +206,13 @@ func (b *board) ride() {
 	for _, m := range b.members {
 		var best float64
 		if m.chosen >= 0 {
-			best = m.gain(m.chosen, b.day)
+			best = b.gain(m, m.chosen)
 		}
 		for _, target := range b.targets[m.pkg] {
 			if target < m.move.next {
 				continue
 			}
-			if gain := m.gain(target, b.day); gain > best {
+			if gain := b.gain(m, target); gain > best {
 				m.chosen, best = target, gain
 			}
 		}
@@ -250,12 +251,12 @@ func (b *board) upgrades() []Upgrade {
 
 // gain is the value of moving the member to a newer release: the weight it saves
 // over the days it would otherwise wait, and the later advisories it avoids.
-func (m *member) gain(target int, day int64) float64 {
-	p := m.state
+func (b *board) gain(m *member, target int) float64 {
+	p, day := m.state, b.day
 	var value float64
 	if m.move.held.exceeds(p.cover[target]) {
 		value = m.closingValue(target, day)
-		if m.leavesFixPending(target, day) {
+		if m.leavesFixPending(target, day, b.pendingDays) {
 			value *= pendingDiscount
 		}
 	} else {
@@ -306,7 +307,7 @@ func (m *member) openingValue(target int) float64 {
 
 // leavesFixPending reports whether the move leaves open a recent advisory whose
 // announced fix has not been released yet.
-func (m *member) leavesFixPending(target int, day int64) bool {
+func (m *member) leavesFixPending(target int, day, pendingDays int64) bool {
 	p := m.state
 	newest := p.releases[len(p.releases)-1].Version
 	unreleased := func(r version.Range) bool { return r.Fixed != nil && r.Fixed.Compare(newest) > 0 }

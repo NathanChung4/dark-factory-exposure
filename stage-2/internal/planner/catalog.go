@@ -30,6 +30,34 @@ func flagDelay(in *Input) float64 {
 	return sum / n
 }
 
+// A fix announced with an advisory is released some days later. How long that
+// takes is estimated from the fixes seen so far, starting from this prior.
+const (
+	priorFixDelay  = 2.0 // days from advisory to release of its fix
+	priorFixWeight = 3.0 // fixes the prior is worth
+)
+
+// pendingDays is how long after an advisory its announced fix is still worth
+// waiting for: twice the mean delay of the fixes released after their advisory.
+func pendingDays(catalog map[version.Package]*packageState) int64 {
+	sum, n := priorFixDelay*priorFixWeight, priorFixWeight
+	for _, p := range catalog {
+		for _, a := range p.advisories {
+			for _, r := range a.Ranges {
+				if r.Fixed == nil {
+					continue
+				}
+				i := p.position(*r.Fixed)
+				if i < len(p.releases) && p.releases[i].Version.Compare(*r.Fixed) == 0 && p.releases[i].Day > a.PublishedDay {
+					sum += float64(p.releases[i].Day - a.PublishedDay)
+					n++
+				}
+			}
+		}
+	}
+	return int64(math.Ceil(2 * sum / n))
+}
+
 // expectedWeight is the advisory's weight per unit of criticality, counting the
 // chance that it is flagged later.
 func expectedWeight(a *Advisory, day int64, delay float64) float64 {
