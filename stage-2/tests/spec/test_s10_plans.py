@@ -1,21 +1,27 @@
 """§1 rules 1, 3 and 4, and §10: what a plan may and must hold."""
 import pytest
 
-from model import Model, number, play
-from support import deployment, fleet, like, ok, refused
+from model import Model, Play
+from support import deployment, fleet, ok, refused
+from versions import older
 
 ALWAYS = (0, 1, 2, 3, 4, 5, 6)
 
 
 @pytest.mark.parametrize("seed", range(8))
 def test_random_fleets_match_the_model(svc, seed):
-    """Every day the records, exposures and summary match the model, and the plan keeps
-    rules 3 and 4."""
-    for model, _ in play(svc, seed):
-        assert svc.exposures() == model.exposures()
-        like(svc.summary(), model.summary())
-    for d in model.deployments:
-        like(svc.deployment(d), model.record(d))
+    """Packages of every ecosystem, with yanks and freezes: every day the records, exposures
+    and summary match the model, and the plan keeps rules 3 and 4."""
+    played = Play(svc, seed)
+    played.play(40)
+    played.compare_records()
+
+
+def test_a_fleet_of_plain_packages_matches_the_model(svc):
+    """Stage 1 as it was: every upgrade takes a slot."""
+    played = Play(svc, 50, pool=[("plain", f"p{n}") for n in range(6)])
+    played.play(40)
+    played.compare_records()
 
 
 def upgrades(svc, day=0, slots=1000):
@@ -52,7 +58,7 @@ def test_an_upgrade_that_closes_the_exposure(svc, versions, runs, ranges, want):
     if want:
         assert got == [("d1", "libz", want)]
     else:
-        newer = [("d1", "libz", v) for v in versions if number(v) > number(runs)]
+        newer = [("d1", "libz", v) for v in versions if older("plain", runs, v)]
         assert got == [] or (len(got) == 1 and got[0] in newer)
 
 
@@ -123,22 +129,40 @@ def test_one_plan_per_day(svc):
 
 def test_the_model_catches_bad_plans():
     """The oracle itself: it must refuse each kind of broken plan."""
-    body = fleet([deployment("d1", windows=[0]), deployment("d2", windows=[1])])
-    model = Model(body)
-    for v in ("1.0.0", "1.5.0", "2.0.0"):
-        model.release("libz", v, 0)
-    model.publish({"advisory_id": "A1", "package": "libz", "severity": 50, "likelihood": 1, "day": 0,
-                   "ranges": [{"introduced": None, "fixed": "2.0.0"}]})
-    for d in ("d1", "d2"):
-        model.scan(d, {"libz": "1.5.0"}, 0)
+    model = Model(fleet([deployment(f"d{n}", windows=[1] if n == 2 else [0]) for n in range(6)]))
+    heron, plain = ("heron", "libz"), ("plain", "libz")
+    for v in ("1.0", "1.5", "2.0", "2.1", "2.2"):
+        model.release(heron, v, 0)
+    model.release(plain, "1.0.0", 0)
+    model.release(plain, "2.0.0", 0)
+    model.yank(heron, "2.1", 0)
+    model.freeze("d3", 0, 0, 0)
+    for a, e, fixed in (("A1", "heron", "2"), ("A2", "plain", "2.0.0")):
+        model.publish({"advisory_id": a, "ecosystem": e, "package": "libz", "severity": 50,
+                       "likelihood": 1, "day": 0, "ranges": [{"introduced": None, "fixed": fixed}]})
+    for d in model.deployments:
+        model.scan(d, {heron: "1.5.0", plain: "1.0.0"} if d != "d5" else {plain: "1.0.0"}, 0)
 
-    def plan(*ups, slots=5):
-        return {"day": 0, "slots": slots, "upgrades": [
-            {"deployment_id": d, "package": p, "version": v} for d, p, v in ups]}
-    good = ("d1", "libz", "2.0.0")
-    model.check_plan(plan(good), 0, 5)
-    for bad in (plan(), plan(good, good), plan(("d1", "libz", "1.0.0")),
-                plan(("d1", "libz", "3.0.0")), plan(good, ("d2", "libz", "2.0.0")),
-                plan(good, ("d1", "libq", "2.0.0"))):
-        with pytest.raises((AssertionError, KeyError)):
-            model.check_plan(bad, 0, 5)
+    def check(slots, *ups):
+        model.check_plan({"day": 0, "slots": slots, "upgrades": [
+            {"deployment_id": d, "ecosystem": e, "package": p, "version": v}
+            for d, (e, p), v in ups]}, 0, slots)
+
+    h = [(d, heron, "2.0") for d in ("d0", "d1", "d4")]
+    p = [(d, plain, "2.0.0") for d in ("d0", "d1", "d4", "d5")]
+    check(5, *h, *p)                                # one shared slot and four of their own
+    check(9, *h, *p)
+    check(1, h[0])                                  # full: the free riders are not required
+    check(2, ("d0", heron, "2.0.0"), ("d1", heron, "2.2"))
+    for slots, bad in ((4, [*h, *p]), (9, [*h, *p[:3]]), (9, [*h[:2], *p]), (5, []),
+                       (1, [h[0], ("d1", heron, "2.2")]),
+                       (9, [*h, *p, h[0]]), (9, [*h, *p, ("d0", heron, "2.2")]),
+                       (9, [*h[:2], *p, ("d4", heron, "2.1")]),          # yanked
+                       (9, [*h[:2], *p, ("d4", heron, "1.0")]),          # older
+                       (9, [*h[:2], *p, ("d4", heron, "1.5")]),          # the same version
+                       (9, [*h[:2], *p, ("d4", heron, "3.0")]),          # not released
+                       (9, [*h, *p, ("d2", heron, "2.0")]),              # outside its windows
+                       (9, [*h, *p, ("d3", heron, "2.0")]),              # frozen
+                       (9, [*h, *p, ("d5", heron, "2.0")])):             # does not run it
+        with pytest.raises(AssertionError):
+            check(slots, *bad)

@@ -161,7 +161,8 @@ def test_fifty_copies_at_once(ready, name):
 @pytest.mark.parametrize("name,refusal", [("releases", "already_released"),
                                           ("advisories", "already_exists"),
                                           ("exploited", "already_exploited"),
-                                          ("plans", "already_planned"), ("tokens", "token_taken")])
+                                          ("plans", "already_planned"), ("tokens", "token_taken"),
+                                          ("yanks", "already_yanked")])
 def test_fifty_rivals_one_wins(ready, name, refusal):
     """The same request under 50 different keys takes effect once."""
     path, token, body, status = ALL[name]

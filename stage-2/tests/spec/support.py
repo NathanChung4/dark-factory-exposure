@@ -29,11 +29,17 @@ class Service:
     """Sends requests and checks what §2 and §4 say of every answer: time and error shape."""
 
     def __init__(self, base_url=BASE_URL):
+        self.base_url = base_url
         self.http = httpx.Client(base_url=base_url, timeout=15, limits=httpx.Limits(
             max_connections=IN_FLIGHT, max_keepalive_connections=IN_FLIGHT))
 
     def close(self):
         self.http.close()
+
+    def reconnect(self, base_url=None):
+        """Drop the connections, after a restart or to go on with another service."""
+        self.http.close()
+        self.__init__(base_url or self.base_url)
 
     def send(self, method, path, token=None, key=None, body=None, raw=None, params=None,
              headers=None):
@@ -70,9 +76,17 @@ class Service:
     def reset(self, body):
         return self.send("POST", "/_test/reset", body=body)
 
+    # A package is a name, sent without an ecosystem and so in `plain`, or (ecosystem, name).
     def release(self, package, version, day=0, key=None):
-        return self.post("/releases", FEED, {"package": package, "version": version, "day": day},
+        return self.post("/releases", FEED, {**named(package), "version": version, "day": day},
                          key)
+
+    def yank(self, package, version, day=0, key=None):
+        return self.post("/yanks", FEED, {**named(package), "version": version, "day": day}, key)
+
+    def freeze(self, deployment_id, first, last, day=0, token=OPS, key=None):
+        return self.post("/freezes", token, {"deployment_id": deployment_id, "from": first,
+                                             "until": last, "day": day}, key)
 
     def advise(self, advisory_id="A1", package="libz", ranges=((None, "2.0.0"),), severity=50,
                likelihood=100, day=0, key=None):
@@ -155,8 +169,22 @@ def _named(got, want):
     return got
 
 
+def named(package):
+    """A package as a request names it: see `Service.release`."""
+    if isinstance(package, str):
+        return {"package": package}
+    return {"ecosystem": package[0], "package": package[1]}
+
+
 def packages(running):
-    return [{"package": p, "version": v} for p, v in running.items()]
+    """A scan's list, of {package: version}."""
+    return [{**named(p), "version": v} for p, v in running.items()]
+
+
+def recorded(running):
+    """The `packages` of a deployment's record: always with the ecosystem, and in order."""
+    rows = [{"ecosystem": "plain", **row} for row in packages(running)]
+    return sorted(rows, key=lambda row: (row["ecosystem"], row["package"]))
 
 
 def ranges_of(pairs):
@@ -165,7 +193,7 @@ def ranges_of(pairs):
 
 def advisory(advisory_id="A1", package="libz", ranges=((None, "2.0.0"),), severity=50,
              likelihood=100, day=0):
-    return {"advisory_id": advisory_id, "package": package, "ranges": ranges_of(ranges),
+    return {"advisory_id": advisory_id, **named(package), "ranges": ranges_of(ranges),
             "severity": severity, "likelihood": likelihood, "day": day}
 
 

@@ -55,7 +55,8 @@ def test_fix_by_and_overdue(svc, severity, days):
     ok(svc.advise("A1", severity=severity, day=2), 201)
     ok(svc.scan("d1", {"libz": "1.0.0"}, 4))
     due = 4 + days
-    want = {"deployment_id": "d1", "advisory_id": "A1", "package": "libz", "version": "1.0.0",
+    want = {"deployment_id": "d1", "advisory_id": "A1", "ecosystem": "plain",
+            "package": "libz", "version": "1.0.0",
             "opened_day": 4, "fix_by": due, "exploited": False, "overdue": False}
     for day, late in ((4, False), (due, False), (due + 1, True)):
         release_all(svc, "tick", f"{day}.0.0", day=day)

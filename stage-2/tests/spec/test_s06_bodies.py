@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from support import FEED, OPS, SCANNER, advisory, like, ok, packages, ranges_of, refused
+from support import (FEED, OPS, SCANNER, advisory, like, ok, packages, ranges_of, recorded,
+                     refused)
 
 BODIES = {
     "releases": ("/releases", FEED, {"package": "new", "version": "1.0.0", "day": 5}, 201),
@@ -13,6 +14,8 @@ BODIES = {
               {"day": 5, "packages": [{"package": "libz", "version": "1.0.0"}]}, 200),
     "changes": ("/deployments/d1/changes", OPS, {"day": 5, "criticality": 5, "windows": [1]}, 200),
     "plans": ("/plans", OPS, {"day": 5, "slots": 3}, 201),
+    "yanks": ("/yanks", FEED, {"package": "libz", "version": "1.0.0", "day": 5}, 200),
+    "freezes": ("/freezes", OPS, {"deployment_id": "d1", "from": 50, "until": 60, "day": 5}, 201),
 }
 NOT_STRING = [None, 1, True, [], {}]
 NOT_VERSION = NOT_STRING + ["", "1", "1.0", "1.0.0.0", "01.0.0", "1.00.0", "1.0.00", "v1.0.0",
@@ -21,6 +24,7 @@ NOT_VERSION = NOT_STRING + ["", "1", "1.0", "1.0.0.0", "01.0.0", "1.00.0", "1.0.
                             "0.1000000000.0", "0.0.1000000000", "0.0.0000000001",
                             "\u0661.0.0", "\uff11.0.0", "1e1.0.0"]
 NOT_NAME = NOT_STRING + ["", "-a", "A", "a_b", "a.b", "a b", "a\n", "a" * 65, "é"]
+NOT_ECOSYSTEM = NOT_STRING + ["", "pip", "Plain", "WREN", "heron ", " crane", "plain\n"]   # D14
 NOT_ID = NOT_STRING + ["", "a b", "a/b", "a" * 65, "é", "a\n"]
 
 
@@ -31,9 +35,9 @@ def not_integer(low, high=None):
 
 R1 = {"introduced": "1.0.0", "fixed": "2.0.0"}
 FIELDS = {
-    "releases": {"package": NOT_NAME, "version": NOT_VERSION, "day": not_integer(0)},
+    "releases": {"ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "version": NOT_VERSION, "day": not_integer(0)},
     "advisories": {
-        "advisory_id": NOT_ID, "package": NOT_NAME, "severity": not_integer(0, 100),
+        "advisory_id": NOT_ID, "ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "severity": not_integer(0, 100),
         "likelihood": not_integer(0, 1000), "day": not_integer(0),
         "ranges": [None, 1, "x", {}, [], [R1] * 11, [None], ["1.0.0"], [[]], [{}],
                    [{"introduced": "1.0.0"}], [{"fixed": "1.0.0"}], [{**R1, "extra": 1}],
@@ -50,13 +54,21 @@ FIELDS = {
                      packages({"libz": "1.0.0"}) * 2,
                      [{"package": "libz", "version": "1.0.0"},
                       {"package": "libz", "version": "9.9.9"}]]
+                    + [packages({"libz": "1.0.0", ("plain", "libz"): "1.0.0"})]           # D14
+                    + [[{"ecosystem": e, "package": "libz", "version": "1.0.0"}]
+                       for e in NOT_ECOSYSTEM]
                     + [[{"package": n, "version": "1.0.0"}] for n in NOT_NAME]
                     + [[{"package": "libz", "version": v}] for v in NOT_VERSION]},
     "changes": {"day": not_integer(0), "criticality": not_integer(1, 5),
                 "windows": [None, 1, "1", {}, [], [7], [-1], [1, 1], ["1"], [1.0], [True], [None]]},
     "plans": {"day": not_integer(0), "slots": not_integer(0, 1000)},
+    "yanks": {"ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "version": NOT_VERSION,
+              "day": not_integer(0)},
+    "freezes": {"deployment_id": NOT_ID, "day": not_integer(0),
+                "from": not_integer(5), "until": not_integer(50)},       # D16: below day or from
 }
-OPTIONAL = {("changes", "criticality"), ("changes", "windows")}
+OPTIONAL = {("releases", "ecosystem"), ("advisories", "ecosystem"), ("yanks", "ecosystem"),
+            ("changes", "criticality"), ("changes", "windows")}
 
 
 def field_cases():
@@ -123,7 +135,7 @@ def test_a_change_needs_something_to_change(ready):
 def test_versions_and_names_at_the_limits(svc):
     for version in ("0.0.0", "999999999.999999999.999999999", "10.0.0", "1.10.0"):
         got = ok(svc.release("libz", version), 201)["release"]
-        like(got, {"package": "libz", "version": version, "day": 0})
+        like(got, {"ecosystem": "plain", "package": "libz", "version": version, "day": 0})
     for name in ("a", "0", "a" * 64, "0-", "a-b--c"):
         ok(svc.release(name, "1.0.0"), 201)
     ok(svc.scan("d1", {"libz": "999999999.999999999.999999999"}))
@@ -143,7 +155,8 @@ def test_advisory_round_trip(svc):
             (0, 0, [(None, None)]), (100, 1000, [("1.0.0", None), (None, "0.5.0")]),
             (75, 120, [(f"{n}.0.0", f"{n}.5.0") for n in range(10, 0, -1)])]):
         sent = advisory(f"A.{number}", "unreleased", pairs, severity, likelihood, 3)
-        want = {"advisory_id": f"A.{number}", "package": "unreleased", "ranges": ranges_of(pairs),
+        want = {"advisory_id": f"A.{number}", "ecosystem": "plain", "package": "unreleased",
+                "ranges": ranges_of(pairs),
                 "severity": severity, "likelihood": likelihood, "published_day": 3,
                 "exploited_day": None}
         like(ok(svc.post("/advisories", FEED, sent), 201)["advisory"], want)
@@ -170,13 +183,13 @@ def test_scan_replaces_the_list(svc):
     assert svc.deployment("d1")["last_scan_day"] is None
     got = ok(svc.scan("d1", {"b": "1.0.0", "a0": "1.0.0", "a-b": "1.0.0", "a": "1.0.0"}, 4))
     want = {"deployment_id": "d1", "team_id": "t1", "criticality": 3, "windows": [0, 3],
-            "packages": packages({"a": "1.0.0", "a-b": "1.0.0", "a0": "1.0.0", "b": "1.0.0"}),
+            "packages": recorded({"a": "1.0.0", "a-b": "1.0.0", "a0": "1.0.0", "b": "1.0.0"}),
             "last_scan_day": 4}
     like(got["deployment"], want)                      # "packages is in package order"
     like(svc.deployment("d1"), want)
     like(svc.deployment("d1", "tok-t1"), want)
     like(ok(svc.scan("d1", {"b": "1.0.0"}, 4))["deployment"],
-         {**want, "packages": packages({"b": "1.0.0"})})
+         {**want, "packages": recorded({"b": "1.0.0"})})
     like(ok(svc.scan("d1", {}, 6))["deployment"], {**want, "packages": [], "last_scan_day": 6})
 
 
@@ -186,7 +199,7 @@ def test_unknown_release(svc):
     ok(svc.scan("d1", {"libz": "1.0.0"}, 1))
     for running in ({"libz": "1.0.1"}, {"nope": "1.0.0"}, {"libq": "2.0.0", "libz": "2.0.0"}):
         refused(svc.scan("d1", running, 3), 409, "unknown_release")
-    like(svc.deployment("d1"), {"packages": packages({"libz": "1.0.0"}), "last_scan_day": 1})
+    like(svc.deployment("d1"), {"packages": recorded({"libz": "1.0.0"}), "last_scan_day": 1})
     assert svc.summary()["day"] == 1
 
 

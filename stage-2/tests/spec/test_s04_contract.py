@@ -31,6 +31,8 @@ POSTS = {
     "/deployments/d1/changes": (OPS, {"day": 10, "criticality": 2}),
     "/tokens": (OPS, {"role": "feed", "token": "fresh", "day": 10}),
     "/plans": (OPS, {"day": 10, "slots": 1}),
+    "/yanks": (FEED, {"package": "libz", "version": "1.0.0", "day": 10}),
+    "/freezes": (OPS, {"deployment_id": "d1", "from": 10, "until": 11, "day": 10}),
 }
 EVERYONE = {FEED, SCANNER, OPS, T1, T2}
 
@@ -39,6 +41,8 @@ EVERYONE = {FEED, SCANNER, OPS, T1, T2}
 def settled(svc):
     """Highest day 10; libz 1.0.0 released; A1 open on d1; A2 flagged; days 9 and 10 planned."""
     ok(svc.release("libz", "1.0.0", 0), 201)
+    ok(svc.release("gone", "1.0.0", 0), 201)
+    ok(svc.yank("gone", "1.0.0", 0))
     ok(svc.advise("A1", day=1), 201)
     ok(svc.advise("A2", day=1), 201)
     ok(svc.flag("A2", 2))
@@ -72,7 +76,8 @@ def test_writes_by_caller(settled, path):
     before = everything(settled)
     refused(settled.post(path, None, body), 401, "unauthenticated")
     refused(settled.post(path, "nobody", body), 401, "unauthenticated")
-    for token in sorted(EVERYONE - {allowed}):
+    also = {T1, T2} if path == "/freezes" else set()          # T2 gets a 404: see stage 2
+    for token in sorted(EVERYONE - {allowed} - also):
         refused(settled.post(path, token, body), 403, "forbidden")
     assert everything(settled) == before
 
@@ -116,6 +121,16 @@ ENDPOINTS = {
                      {"token": SCANNER}, (409, "token_taken")),
     "plans": (OPS, "/plans", None, {"day": 11, "slots": 1}, {"day": 10},
               (409, "already_planned")),
+    "yanks-unknown": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 10},
+                      {"version": "1.0.1"}, (409, "unknown_release")),
+    "yanks-again": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 10},
+                    {"package": "gone"}, (409, "already_yanked")),
+    "freezes": (OPS, "/freezes", None,
+                {"deployment_id": "d1", "from": 10, "until": 11, "day": 10},
+                {"deployment_id": "nope"}, (404, "not_found")),                  # D16
+    "freezes-team": (T1, "/freezes", None,
+                     {"deployment_id": "d1", "from": 10, "until": 11, "day": 10},
+                     {"deployment_id": "d2"}, (404, "not_found")),
 }
 
 
@@ -135,7 +150,7 @@ def request(name, faults, used_key):
         body["surprise"] = 1
     token = caller
     if "caller" in faults:
-        token = T1
+        token = FEED if name.startswith("freezes") else T1
     if "token" in faults:
         token = "nobody"
     return path, token, body, used_key if "key" in faults else None
@@ -156,8 +171,9 @@ def test_first_failure_is_the_response(settled, name, faults):
     caller = ENDPOINTS[name][0]
     spent = {FEED: ("/releases", {"package": "spent", "version": "1.0.0", "day": 10}),
              SCANNER: ("/deployments/d3/scans", {"day": 10, "packages": []}),
-             OPS: ("/deployments/d3/changes", {"day": 10, "criticality": 1})}[caller]
-    ok(settled.post(spent[0], caller, spent[1], key="spent"), 201 if caller == FEED else 200)
+             OPS: ("/deployments/d3/changes", {"day": 10, "criticality": 1}),
+             T1: ("/freezes", {"deployment_id": "d3", "from": 90, "until": 90, "day": 10})}[caller]
+    ok(settled.post(spent[0], caller, spent[1], key="spent"), 201 if caller in (FEED, T1) else 200)
     before = everything(settled)
     path, token, body, key = request(name, faults, "spent")
     want = ENDPOINTS[name][5] if faults[0] == "state" else ANSWERS[faults[0]]
