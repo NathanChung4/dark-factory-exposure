@@ -77,7 +77,7 @@ func opened(in Input) []Exposure {
 	for _, d := range in.Deployments {
 		for _, a := range in.Advisories {
 			if running, ok := d.Packages[a.Package]; ok && version.Inside(running, a.Ranges) {
-				exposures = append(exposures, Exposure{d.ID, a.ID, a.Package, in.Day, in.Day + 30})
+				exposures = append(exposures, Exposure{DeploymentID: d.ID, AdvisoryID: a.ID, Package: a.Package, OpenedDay: in.Day, FixBy: in.Day + 30})
 			}
 		}
 	}
@@ -164,7 +164,10 @@ func TestStartingPolicyRanksOverdueHigher(t *testing.T) {
 		},
 		Deployments: []Deployment{{ID: "d", Criticality: 1, Windows: []int64{5},
 			Packages: running("a", "1.0.0", "b", "1.0.0")}},
-		Exposures: []Exposure{{"d", "A1", pkg("a"), 30, 60}, {"d", "A2", pkg("b"), 0, 39}},
+		Exposures: []Exposure{
+			{DeploymentID: "d", AdvisoryID: "A1", Package: pkg("a"), OpenedDay: 30, FixBy: 60},
+			{DeploymentID: "d", AdvisoryID: "A2", Package: pkg("b"), OpenedDay: 0, FixBy: 39},
+		},
 	}
 	if got := StartingPolicy(in); len(got) != 1 || got[0].Package != pkg("b") {
 		t.Errorf("got %v, want the overdue exposure of b (20*5 > 80)", got)

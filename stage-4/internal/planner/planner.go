@@ -34,10 +34,12 @@ type Freeze struct{ From, Until int64 }
 // Deployment is a deployment as the service currently knows it.
 type Deployment struct {
 	ID          string
+	Team        string
 	Criticality int64
 	Windows     []int64
 	Freezes     []Freeze
 	Packages    map[version.Package]version.Version
+	LastScan    *int64 // the highest day of its scans, nil before the first
 }
 
 // Exposure is an open exposure.
@@ -45,6 +47,17 @@ type Exposure struct {
 	DeploymentID, AdvisoryID string
 	Package                  version.Package
 	OpenedDay, FixBy         int64
+	// The highest day of the acceptances that cover the plan's day, nil when
+	// none does.
+	AcceptedUntil *int64
+}
+
+// Attempt is one upgrade of an earlier plan.
+type Attempt struct {
+	Day          int64
+	DeploymentID string
+	Package      version.Package
+	Version      version.Version
 }
 
 // Input is everything a plan is decided from.
@@ -54,6 +67,7 @@ type Input struct {
 	Releases    map[version.Package][]Release
 	Advisories  []Advisory
 	Exposures   []Exposure
+	Attempts    []Attempt // the upgrades of the plans of the last 28 days, by day
 }
 
 // Upgrade moves one package of one deployment to a newer version, named as it
