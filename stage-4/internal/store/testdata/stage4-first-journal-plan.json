@@ -1,0 +1,1 @@
+{"plan":{"day":3,"slots":10,"upgrades":[{"deployment_id":"d1","ecosystem":"plain","package":"libz","version":"2.0.0"},{"deployment_id":"d1","ecosystem":"wren","package":"web","version":"2.0.0"},{"deployment_id":"d2","ecosystem":"plain","package":"libz","version":"2.0.0"},{"deployment_id":"d2","ecosystem":"wren","package":"web","version":"2.0.0"}]}}

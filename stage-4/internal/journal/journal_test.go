@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -16,13 +17,13 @@ import (
 
 func open(t *testing.T, dir string) (*Journal, []string) {
 	t.Helper()
-	j, records, err := Open(dir)
+	var got []string
+	j, err := Open(dir, func(r []byte) error {
+		got = append(got, string(r))
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("Open: %v", err)
-	}
-	var got []string
-	for _, r := range records {
-		got = append(got, string(r))
 	}
 	return j, got
 }
@@ -55,34 +56,90 @@ func TestRecordsComeBackInOrder(t *testing.T) {
 	}
 }
 
+// A process can be killed with any part of the journal written. What comes back
+// is every record that was written whole, and appending goes on from there.
 func TestTornTailAtEveryByte(t *testing.T) {
 	dir := t.TempDir()
 	j, _ := open(t, dir)
-	appendAll(t, j, "first", "second")
 	path := filepath.Join(dir, fileName)
-	whole, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
+	records := []string{"first", "", "a longer third record", "4th"}
+	var ends []int64 // the length of the journal after each record
+	for _, r := range records {
+		appendAll(t, j, r)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ends = append(ends, info.Size())
 	}
-	appendAll(t, j, "third record")
 	full, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for cut := len(whole); cut < len(full); cut++ {
+	for cut := range len(full) + 1 {
+		whole := 0
+		for whole < len(ends) && ends[whole] <= int64(cut) {
+			whole++
+		}
 		torn := t.TempDir()
 		if err := os.WriteFile(filepath.Join(torn, fileName), full[:cut], 0o600); err != nil {
 			t.Fatal(err)
 		}
 		j, got := open(t, torn)
-		if !slices.Equal(got, []string{"first", "second"}) {
+		if !slices.Equal(got, records[:whole]) {
 			t.Fatalf("cut at %d: got %q", cut, got)
 		}
 		appendAll(t, j, "after")
 		j.Close()
-		if _, got := open(t, torn); !slices.Equal(got, []string{"first", "second", "after"}) {
+		j, got = open(t, torn)
+		j.Close()
+		if !slices.Equal(got, append(slices.Clip(records[:whole]), "after")) {
 			t.Fatalf("cut at %d, after append: got %q", cut, got)
 		}
+	}
+}
+
+func TestDamageEndsTheJournalThere(t *testing.T) {
+	dir := t.TempDir()
+	j, _ := open(t, dir)
+	appendAll(t, j, "one", "two", "three")
+	j.Close()
+	path := filepath.Join(dir, fileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[2*headerSize+len("one")] ^= 1 // in "two"
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	j, got := open(t, dir)
+	appendAll(t, j, "next")
+	j.Close()
+	if _, again := open(t, dir); !slices.Equal(got, []string{"one"}) || !slices.Equal(again, []string{"one", "next"}) {
+		t.Errorf("got %q then %q", got, again)
+	}
+}
+
+func TestReplayErrorLeavesTheFile(t *testing.T) {
+	dir := t.TempDir()
+	j, _ := open(t, dir)
+	appendAll(t, j, "one", "two", "three")
+	j.Close()
+	refused := errors.New("refused")
+	var seen []string
+	_, err := Open(dir, func(r []byte) error {
+		seen = append(seen, string(r))
+		if len(seen) == 2 {
+			return refused
+		}
+		return nil
+	})
+	if !errors.Is(err, refused) || len(seen) != 2 {
+		t.Fatalf("Open after %q: %v", seen, err)
+	}
+	if _, got := open(t, dir); !slices.Equal(got, []string{"one", "two", "three"}) {
+		t.Fatalf("got %q", got)
 	}
 }
 
@@ -170,11 +227,12 @@ func TestConcurrentAppendsAreAllKept(t *testing.T) {
 // record it reported as appended is still there.
 func TestSurvivesKill(t *testing.T) {
 	if dir := os.Getenv("JOURNAL_KILL_DIR"); dir != "" {
-		j, records, err := Open(dir)
+		n := 0
+		j, err := Open(dir, func([]byte) error { n++; return nil })
 		if err != nil {
 			t.Fatal(err)
 		}
-		for n := len(records); ; n++ {
+		for ; ; n++ {
 			if err := j.Append([]byte(strconv.Itoa(n))); err != nil {
 				t.Fatal(err)
 			}

@@ -32,7 +32,7 @@ func (s *Server) plans() endpoint {
 					})
 				}
 				tx.Apply(store.Change{Day: day, Planned: true, Upgrades: plan.Upgrades})
-				return map[string]store.Plan{"plan": plan}, nil
+				return store.PlanResponse{Plan: plan}, nil
 			}}, c.problem
 		},
 	}

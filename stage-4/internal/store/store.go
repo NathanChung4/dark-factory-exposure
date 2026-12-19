@@ -36,17 +36,12 @@ type record struct {
 
 // Open restores the store kept in dir, or starts an empty one.
 func Open(dir string) (*Store, error) {
-	file, records, err := journal.Open(dir)
+	s := &Store{state: newState(Fleet{})}
+	file, err := journal.Open(dir, s.replay)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("store: %w", err)
 	}
-	s := &Store{state: newState(Fleet{}), journal: file}
-	for i, data := range records {
-		if err := s.replay(data); err != nil {
-			file.Close()
-			return nil, fmt.Errorf("store: journal record %d: %w", i, err)
-		}
-	}
+	s.journal = file
 	return s, nil
 }
 
@@ -65,14 +60,43 @@ func (s *Store) replay(data []byte) error {
 		}
 		s.state, s.replies = state, kept
 	default:
-		if entry.Change != nil {
-			s.state.apply(*entry.Change)
-		}
-		if entry.Reply != nil {
-			return s.replies.load(entry.Reply)
-		}
+		return s.redo(entry)
 	}
 	return nil
+}
+
+// redo carries out the change of a request and keeps its reply.
+func (s *Store) redo(entry record) error {
+	var reply Reply
+	if entry.Reply != nil {
+		var err error
+		if reply, err = s.replies.load(entry.Reply); err != nil {
+			return err
+		}
+	}
+	if c := entry.Change; c != nil {
+		if c.Planned && c.Upgrades == nil {
+			var made PlanResponse
+			if err := json.Unmarshal([]byte(reply.Response), &made); err != nil {
+				return fmt.Errorf("the reply to a plan: %w", err)
+			}
+			c.Upgrades = made.Plan.Upgrades
+		}
+		s.state.apply(*c)
+	}
+	return nil
+}
+
+// journaled returns the entry as the journal writes it. The reply to a plan
+// lists its upgrades, by far the longest thing a journal holds, so the change
+// leaves them out. Journals written before this have them in both places.
+func (r record) journaled() record {
+	if c := r.Change; c != nil && c.Planned && r.Reply != nil {
+		short := *c
+		short.Upgrades = nil
+		r.Change = &short
+	}
+	return r
 }
 
 // Close flushes the journal.
@@ -170,7 +194,7 @@ func (s *Store) Write(fn func(*Tx)) {
 	if tx.entry.Change == nil && tx.entry.Reply == nil {
 		return
 	}
-	data, err := json.Marshal(tx.entry)
+	data, err := json.Marshal(tx.entry.journaled())
 	if err == nil {
 		err = s.journal.Append(data)
 	}

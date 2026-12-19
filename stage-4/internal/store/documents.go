@@ -117,6 +117,11 @@ type Plan struct {
 	Upgrades []Upgrade `json:"upgrades"`
 }
 
+// PlanResponse is the response to the request that made a plan.
+type PlanResponse struct {
+	Plan Plan `json:"plan"`
+}
+
 // Exposure is an open exposure as callers see it.
 type Exposure struct {
 	DeploymentID string `json:"deployment_id"`

@@ -10,6 +10,7 @@
 package journal
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -26,6 +27,8 @@ const (
 	fileName   = "journal.log"
 	tempName   = "journal.tmp"
 	headerSize = 8
+	// readSize is how much of the journal is read from the file at a time.
+	readSize = 1 << 20
 	// flushPause is the least time between background flushes.
 	flushPause = 200 * time.Millisecond
 )
@@ -49,27 +52,30 @@ type Journal struct {
 	done    chan struct{} // closed when the flusher has stopped
 }
 
-// Open opens the journal in dir, creating both if needed, and returns every
-// record in the order it was appended. A torn tail is cut off.
-func Open(dir string) (*Journal, [][]byte, error) {
+// Open opens the journal in dir, creating both if needed, and hands replay
+// every record in the order it was appended. A torn tail is cut off. Records are
+// read one at a time, so that a long journal need not fit in memory: a record is
+// replay's only until it returns. An error from replay ends the reading and is
+// returned, with the file left as it was.
+func Open(dir string, replay func(record []byte) error) (*Journal, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, nil, fmt.Errorf("journal: %w", err)
+		return nil, fmt.Errorf("journal: %w", err)
 	}
 	// A temporary file left by an interrupted Replace was never made current.
 	if err := os.Remove(filepath.Join(dir, tempName)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, fmt.Errorf("journal: %w", err)
+		return nil, fmt.Errorf("journal: %w", err)
 	}
 	file, err := os.OpenFile(filepath.Join(dir, fileName), os.O_RDWR|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, nil, fmt.Errorf("journal: %w", err)
+		return nil, fmt.Errorf("journal: %w", err)
 	}
-	records, size, err := recoverRecords(file)
+	size, err := recoverRecords(file, replay)
 	if err == nil {
 		err = syncDir(dir)
 	}
 	if err != nil {
 		file.Close()
-		return nil, nil, fmt.Errorf("journal: %w", err)
+		return nil, fmt.Errorf("journal: %w", err)
 	}
 	j := &Journal{
 		dir:     dir,
@@ -80,41 +86,52 @@ func Open(dir string) (*Journal, [][]byte, error) {
 		done:    make(chan struct{}),
 	}
 	go j.flush()
-	return j, records, nil
+	return j, nil
 }
 
-// recoverRecords reads the intact records and truncates whatever follows them.
-func recoverRecords(file *os.File) ([][]byte, int64, error) {
-	data, err := io.ReadAll(file)
+// recoverRecords replays the intact records, truncates whatever follows them
+// and returns the length they occupy.
+func recoverRecords(file *os.File, replay func([]byte) error) (int64, error) {
+	info, err := file.Stat()
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
-	records, good := parse(data)
-	if good < len(data) {
-		if err := file.Truncate(int64(good)); err != nil {
-			return nil, 0, err
+	var (
+		size   = info.Size()
+		in     = bufio.NewReaderSize(file, readSize)
+		header [headerSize]byte
+		buffer []byte // holds one record after another
+		good   int64
+	)
+	for n := 0; size-good >= headerSize; n++ {
+		if _, err := io.ReadFull(in, header[:]); err != nil {
+			return 0, err
 		}
-	}
-	return records, int64(good), nil
-}
-
-// parse returns the records at the start of data and the length they occupy.
-func parse(data []byte) (records [][]byte, good int) {
-	for len(data)-good >= headerSize {
-		header := data[good : good+headerSize]
-		length := int(binary.LittleEndian.Uint32(header))
-		if length > len(data)-good-headerSize {
+		length := int64(binary.LittleEndian.Uint32(header[:]))
+		if length > size-good-headerSize {
 			break
 		}
-		end := good + headerSize + length
-		payload := data[good+headerSize : end : end]
+		if int64(cap(buffer)) < length {
+			buffer = make([]byte, max(length, 2*int64(cap(buffer))))
+		}
+		payload := buffer[:length]
+		if _, err := io.ReadFull(in, payload); err != nil {
+			return 0, err
+		}
 		if checksum(header[:4], payload) != binary.LittleEndian.Uint32(header[4:]) {
 			break
 		}
-		records = append(records, payload)
-		good = end
+		if err := replay(payload); err != nil {
+			return 0, fmt.Errorf("record %d: %w", n, err)
+		}
+		good += headerSize + length
 	}
-	return records, good
+	if good < size {
+		if err := file.Truncate(good); err != nil {
+			return 0, err
+		}
+	}
+	return good, nil
 }
 
 func checksum(length, payload []byte) uint32 {

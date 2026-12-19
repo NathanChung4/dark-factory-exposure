@@ -55,14 +55,14 @@ func (r *replies) add(reply Reply) []byte {
 	return data
 }
 
-// load adds a reply that is already encoded.
-func (r *replies) load(data []byte) error {
+// load adds a reply that is already encoded, and returns it.
+func (r *replies) load(data []byte) (Reply, error) {
 	var reply Reply
 	if err := json.Unmarshal(data, &reply); err != nil {
-		return err
+		return Reply{}, err
 	}
 	r.keep(replyKey{reply.Caller, reply.Key}, data)
-	return nil
+	return reply, nil
 }
 
 func (r *replies) keep(key replyKey, data []byte) {
