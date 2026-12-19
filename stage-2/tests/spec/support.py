@@ -220,9 +220,9 @@ def fleet(deployments=None, teams=("t1", "t2")):
             "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
 
 
-def together(calls):
+def together(calls, width=IN_FLIGHT):
     """Run the calls at the same time, up to 50 in flight, and return their results in order."""
-    with ThreadPoolExecutor(IN_FLIGHT) as pool:
+    with ThreadPoolExecutor(width) as pool:
         return [f.result() for f in [pool.submit(c) for c in calls]]
 
 

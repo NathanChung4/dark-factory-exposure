@@ -89,7 +89,8 @@ def full():
         rest = [d for d in DEPLOYMENTS if d not in moved] if day else DEPLOYMENTS
         scans += len(moved) if day else 0
         for answer in together([lambda d=d: svc.scan(d, model.deployments[d]["running"], day,
-                                                     key=f"{d} on {day}") for d in rest]):
+                                                     key=f"{d} on {day}") for d in rest],
+                               width=8):              # more only wait for this client
             ok(answer)
         for d in rest:
             model.deployments[d]["last_scan_day"] = day
