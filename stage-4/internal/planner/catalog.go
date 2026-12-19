@@ -48,8 +48,7 @@ func pendingDays(catalog map[version.Package]*packageState) int64 {
 				if r.Fixed == nil {
 					continue
 				}
-				i := p.position(*r.Fixed)
-				if i < len(p.releases) && p.releases[i].Version.Compare(*r.Fixed) == 0 && p.releases[i].Day > a.PublishedDay {
+				if i, out := p.release(*r.Fixed); out && p.releases[i].Day > a.PublishedDay {
 					sum += float64(p.releases[i].Day - a.PublishedDay)
 					n++
 				}
@@ -197,6 +196,12 @@ func (p *packageState) position(v version.Version) int {
 		return r.Version.Compare(v)
 	})
 	return i
+}
+
+// release returns the place of version v, and whether it has been released.
+func (p *packageState) release(v version.Version) (int, bool) {
+	i := p.position(v)
+	return i, i < len(p.releases) && p.releases[i].Version.Compare(v) == 0
 }
 
 // index works out which advisories contain each release, sweeping the releases

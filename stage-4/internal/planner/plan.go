@@ -146,6 +146,7 @@ func (b *board) seat(in *Input, shapes *shapes) {
 		deployments[i] = &in.Deployments[i]
 	}
 	slices.SortFunc(deployments, func(a, b *Deployment) int { return cmp.Compare(a.ID, b.ID) })
+	earlier := newOutcomes(in)
 	for _, d := range deployments {
 		if !d.available(b.day) {
 			continue
@@ -158,8 +159,15 @@ func (b *board) seat(in *Input, shapes *shapes) {
 				continue
 			}
 			key := pair{d.ID, v.pkg}
-			u.members[i] = &member{d: d, state: v.state, move: v.move, fixBy: fixBy[key], wait: wait,
-				accepted: v.state.byNumber(accepted[key])}
+			m := &member{d: d, state: v.state, move: v.move, fixBy: fixBy[key], wait: wait,
+				accepted: v.state.byNumber(accepted[key]), blocked: earlier.blocked[d.Team]}
+			if sent, ok := earlier.pending[key]; ok {
+				// One that is no longer newer than what runs says nothing.
+				if to, newer := v.state.release(sent.version); newer && to >= v.move.next {
+					m.sent, m.ran = to, sent.chance
+				}
+			}
+			u.members[i] = m
 			b.running[v.pkg] = append(b.running[v.pkg], u)
 		}
 		b.units = append(b.units, u)

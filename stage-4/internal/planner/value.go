@@ -41,9 +41,13 @@ type member struct {
 	fixBy map[string]int64 // fix-by days of its open exposures, by advisory
 	// The last day of the acceptances that cover today, by advisory number.
 	accepted map[int]int64
-	wait     float64   // days it would otherwise wait for another chance
-	gains    []float64 // per release, its gain, kept once worked out
-	stake    []float64 // per advisory held, what closing it saves, likewise
+	// An earlier upgrade unheard of: the release, and the chance it ran.
+	sent    int
+	ran     float64
+	blocked float64   // the chance its team carries nothing out today
+	wait    float64   // days it would otherwise wait for another chance
+	gains   []float64 // per release, its gain, kept once worked out
+	stake   []float64 // per advisory held, what closing it saves, likewise
 }
 
 // worth is gain, worked out once for each release: offers of several upgrades
@@ -61,9 +65,23 @@ func (b *board) worth(m *member, target int) float64 {
 	return m.gains[target]
 }
 
-// gain is the value of moving the member to a newer release: the weight it saves
-// over the days it would otherwise wait, and the later advisories it avoids.
+// gain is what moving the member to a newer release is expected to be worth:
+// less whatever an earlier upgrade unheard of may already have brought, and
+// only as far as its team carries it out.
 func (b *board) gain(m *member, target int) float64 {
+	value := b.saving(m, target)
+	if value <= 0 {
+		return value
+	}
+	if m.ran > 0 {
+		value -= m.ran * max(0, min(value, b.saving(m, m.sent)))
+	}
+	return value * (1 - m.blocked)
+}
+
+// saving is the value of moving the member to a newer release: the weight it saves
+// over the days it would otherwise wait, and the later advisories it avoids.
+func (b *board) saving(m *member, target int) float64 {
 	p, day := m.state, b.day
 	var value float64
 	if m.move.held.exceeds(p.cover[target]) {
