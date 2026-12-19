@@ -7,9 +7,50 @@ import (
 	"exposure/internal/version"
 )
 
-// StartingPolicy is the starting policy of the specification (§14, with the
-// changes of stage 2): the baseline our planner is measured against.
+// StartingPolicy is the starting policy of the specification (§14, as stage 3
+// has it): the baseline our planner is measured against.
 func StartingPolicy(in Input) []Upgrade {
+	w := newWalk(in)
+	for {
+		if w.singles() {
+			continue
+		}
+		if !w.set() {
+			return w.upgrades
+		}
+	}
+}
+
+// candidate is an open exposure on a deployment the plan may upgrade.
+type candidate struct {
+	weight int64
+	unit   *walker
+	a      *Advisory
+	at     int // the variable of the exposed package
+	number int // of the advisory among its package's
+
+	// The unit and ledger last found wanting, so that nothing is tried twice.
+	noSingle, noSet stamp
+}
+
+type walker struct {
+	id string
+	a  assignment
+}
+
+// stamp changes whenever an upgrade that failed might now be allowed.
+type stamp struct{ moved, slots int }
+
+// walk is the policy's progress through its list.
+type walk struct {
+	candidates []candidate
+	ledger     *ledger
+	upgrades   []Upgrade
+}
+
+func newWalk(in Input) *walk {
+	w := &walk{ledger: newLedger(in.Slots), upgrades: []Upgrade{}}
+	shapes := newShapes(newCatalog(&in))
 	deployments := make(map[string]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
 		deployments[in.Deployments[i].ID] = &in.Deployments[i]
@@ -18,18 +59,24 @@ func StartingPolicy(in Input) []Upgrade {
 	for i := range in.Advisories {
 		advisories[in.Advisories[i].ID] = &in.Advisories[i]
 	}
-	type candidate struct {
-		weight int64
-		d      *Deployment
-		a      *Advisory
-	}
-	var candidates []candidate
+	units := map[string]*walker{}
 	for _, e := range in.Exposures {
 		d, a := deployments[e.DeploymentID], advisories[e.AdvisoryID]
 		if d == nil || a == nil || !d.available(in.Day) {
 			continue
 		}
-		if _, runs := d.Packages[e.Package]; !runs {
+		unit := units[d.ID]
+		if unit == nil {
+			unit = &walker{d.ID, newAssignment(shapes.of(d.Packages))}
+			units[d.ID] = unit
+		}
+		at, runs := unit.a.shape.local[e.Package]
+		if !runs || unit.a.shape.vars[at].state == nil {
+			continue
+		}
+		number, known := slices.BinarySearchFunc(unit.a.shape.vars[at].state.advisories, a.ID,
+			func(other *Advisory, id string) int { return cmp.Compare(other.ID, id) })
+		if !known {
 			continue
 		}
 		weight := d.Criticality * a.Severity
@@ -39,84 +86,77 @@ func StartingPolicy(in Input) []Upgrade {
 		if in.Day > e.FixBy {
 			weight *= overdueFactor
 		}
-		candidates = append(candidates, candidate{weight, d, a})
+		w.candidates = append(w.candidates, candidate{weight: weight, unit: unit, a: a, at: at, number: number,
+			noSingle: stamp{-1, -1}, noSet: stamp{-1, -1}})
 	}
-	slices.SortFunc(candidates, func(a, b candidate) int {
+	slices.SortFunc(w.candidates, func(a, b candidate) int {
 		return cmp.Or(
 			cmp.Compare(b.weight, a.weight),
-			cmp.Compare(a.d.ID, b.d.ID),
+			cmp.Compare(a.unit.id, b.unit.id),
 			cmp.Compare(a.a.ID, b.a.ID),
 		)
 	})
+	return w
+}
 
-	releases := sortedReleases(in.Releases)
-	closers := closerIndex{releases: releases, oldest: map[closerKey]int{}}
-	upgrades := []Upgrade{}
-	planned := map[pair]bool{}
-	taken := map[slot]bool{}
-	held := map[version.Package][]version.Version{} // versions holding a shared slot
-	for _, c := range candidates {
-		key := pair{c.d.ID, c.a.Package}
-		if planned[key] {
+func (w *walk) stamp(u *walker) stamp { return stamp{len(u.a.moved), len(w.ledger.taken)} }
+
+// closes reports whether the release is outside the candidate's advisory.
+func (c *candidate) closes(to int) bool {
+	return !c.unit.a.shape.vars[c.at].state.cover[to].has(c.number)
+}
+
+// singles walks the list once, adding for each exposure the oldest release that
+// closes it and that rule 3 allows. It reports whether it added any.
+func (w *walk) singles() bool {
+	added := false
+	for i := range w.candidates {
+		c := &w.candidates[i]
+		u := c.unit
+		if u.a.to[c.at] >= 0 || c.noSingle == w.stamp(u) {
 			continue
 		}
-		running := c.d.Packages[c.a.Package]
-		var target version.Version
-		var found bool
-		if int64(len(taken)) < in.Slots {
-			// With a slot free every closing release fits, so the oldest does.
-			target, found = closers.after(c.a, running)
-		} else {
-			// Without one, only a release that already holds a slot fits.
-			for _, v := range held[c.a.Package] {
-				if v.Compare(running) > 0 && !version.Inside(v, c.a.Ranges) && (!found || v.Compare(target) < 0) {
-					target, found = v, true
-				}
+		c.noSingle = w.stamp(u)
+		v := &u.a.shape.vars[c.at]
+		for to := v.move.next; to < len(v.state.releases); to++ {
+			if v.state.releases[to].Yanked || !c.closes(to) ||
+				w.ledger.cost(u.id, v, to) > w.ledger.left() || !u.a.allows(c.at, to) {
+				continue
 			}
+			w.add(u, step{c.at, to})
+			added = true
+			break
 		}
-		if !found {
+	}
+	return added
+}
+
+// set adds, for the first exposure on the list that some set of upgrades would
+// close, such a set with the fewest upgrades. It reports whether there was one.
+func (w *walk) set() bool {
+	for i := range w.candidates {
+		c := &w.candidates[i]
+		u := c.unit
+		if u.a.to[c.at] >= 0 || c.noSet == w.stamp(u) {
 			continue
 		}
-		planned[key] = true
-		if s := slotOf(c.d.ID, c.a.Package, target); !taken[s] {
-			taken[s] = true
-			if c.a.Package.Ecosystem != version.Plain {
-				held[c.a.Package] = append(held[c.a.Package], target)
+		c.noSet = w.stamp(u)
+		set, ok := smallestSet(&u.a, u.id, w.ledger, c.at, c.closes)
+		if ok {
+			for _, s := range set {
+				w.add(u, s)
 			}
+			return true
 		}
-		upgrades = append(upgrades, Upgrade{c.d.ID, c.a.Package, target})
 	}
-	return upgrades
+	return false
 }
 
-type closerKey struct {
-	a       *Advisory
-	running string
-}
-
-// closerIndex finds, once for each advisory and running version, the oldest
-// release a plan may move to that closes the advisory's exposure.
-type closerIndex struct {
-	releases map[version.Package][]Release
-	oldest   map[closerKey]int // index of that release, or the number of releases
-}
-
-func (c *closerIndex) after(a *Advisory, running version.Version) (version.Version, bool) {
-	list := c.releases[a.Package]
-	key := closerKey{a, running.Key()}
-	i, ok := c.oldest[key]
-	if !ok {
-		for i = newerThan(list, running); i < len(list); i++ {
-			if !list[i].Yanked && !version.Inside(list[i].Version, a.Ranges) {
-				break
-			}
-		}
-		c.oldest[key] = i
-	}
-	if i == len(list) {
-		return version.Version{}, false
-	}
-	return list[i].Version, true
+func (w *walk) add(u *walker, s step) {
+	v := &u.a.shape.vars[s.at]
+	w.ledger.taken[w.ledger.slot(u.id, v, s.to)] = true
+	u.a.set(s.at, s.to)
+	w.upgrades = append(w.upgrades, Upgrade{u.id, v.pkg, v.state.releases[s.to].Version})
 }
 
 // pair names what a plan may upgrade at most once.

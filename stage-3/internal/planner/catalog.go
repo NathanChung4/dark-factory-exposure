@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -80,16 +81,28 @@ type packageState struct {
 	weights    []float64   // expected weight of each advisory
 	cover      []bitset    // per release, the advisories containing it
 	risk       []float64   // per release, the summed weight of those
+	needs      [][]need    // per release, what it asks of other packages
+	kinds      []kind      // per release, what tells it apart to a requirement
 	moves      map[string]*move
 }
 
+// need is one requirement of a release, with the releases of the required
+// package that meet it: those from lo up to hi.
+type need struct {
+	pkg    version.Package
+	rng    version.Range
+	lo, hi int
+}
+
+// kind is equal for two releases of a package that meet the same requirements
+// and ask for the same.
+type kind struct{ segment, asks int }
+
 // move is what there is to choose from at one running version of a package.
 type move struct {
-	held   bitset // advisories containing the running version
-	risk   float64
-	next   int  // index of the first newer release
-	best   int  // the release to prefer on its own, or -1 if none is worth taking
-	closes bool // best closes an exposure the running version has
+	held bitset // advisories containing the running version
+	risk float64
+	next int // index of the first newer release
 }
 
 func newCatalog(in *Input) map[version.Package]*packageState {
@@ -112,7 +125,57 @@ func newCatalog(in *Input) map[version.Package]*packageState {
 	for _, p := range catalog {
 		p.index()
 	}
+	link(catalog)
 	return catalog
+}
+
+// link places every requirement among the releases of the package it names.
+func link(catalog map[version.Package]*packageState) {
+	bounds := map[version.Package][]int{} // where some requirement starts or ends
+	for _, p := range catalog {
+		p.needs = make([][]need, len(p.releases))
+		for i, r := range p.releases {
+			for _, asked := range r.Requires {
+				n := need{pkg: asked.Package, rng: asked.Range}
+				if on := catalog[asked.Package]; on != nil {
+					n.lo, n.hi = on.between(asked.Range)
+					bounds[asked.Package] = append(bounds[asked.Package], n.lo, n.hi)
+				}
+				p.needs[i] = append(p.needs[i], n)
+			}
+		}
+	}
+	for pkg, p := range catalog {
+		marks := bounds[pkg]
+		slices.Sort(marks)
+		asks := map[string]int{}
+		p.kinds = make([]kind, len(p.releases))
+		for i := range p.releases {
+			var text strings.Builder
+			for _, n := range p.needs[i] {
+				fmt.Fprintf(&text, "%s %s %d %d;", n.pkg.Ecosystem, n.pkg.Name, n.lo, n.hi)
+			}
+			id, ok := asks[text.String()]
+			if !ok {
+				id = len(asks)
+				asks[text.String()] = id
+			}
+			segment, _ := slices.BinarySearch(marks, i+1)
+			p.kinds[i] = kind{segment, id}
+		}
+	}
+}
+
+// between returns the run of releases inside the range.
+func (p *packageState) between(r version.Range) (lo, hi int) {
+	hi = len(p.releases)
+	if r.Introduced != nil {
+		lo = p.position(*r.Introduced)
+	}
+	if r.Fixed != nil {
+		hi = p.position(*r.Fixed)
+	}
+	return lo, max(lo, hi)
 }
 
 // position returns where v is, or would be, among the releases.
@@ -130,14 +193,7 @@ func (p *packageState) index() {
 	edges := make([][]edge, len(p.releases)+1)
 	for i, a := range p.advisories {
 		for _, r := range a.Ranges {
-			from, to := 0, len(p.releases)
-			if r.Introduced != nil {
-				from = p.position(*r.Introduced)
-			}
-			if r.Fixed != nil {
-				to = p.position(*r.Fixed)
-			}
-			if from < to {
+			if from, to := p.between(r); from < to {
 				edges[from] = append(edges[from], edge{i, 1})
 				edges[to] = append(edges[to], edge{i, -1})
 			}
@@ -180,30 +236,13 @@ func (p *packageState) weigh(set bitset) float64 {
 	return sum
 }
 
-// from describes the running version. Its best release is, among the newer ones
-// a plan may move to that close an exposure, or among all of those if none does,
-// the one with the least risk, and the newest of equals.
+// from describes the running version.
 func (p *packageState) from(running version.Version) *move {
 	if m, ok := p.moves[running.Key()]; ok {
 		return m
 	}
-	m := &move{held: p.containing(running), next: newerThan(p.releases, running), best: -1}
+	m := &move{held: p.containing(running), next: newerThan(p.releases, running)}
 	m.risk = p.weigh(m.held)
-	for i := m.next; i < len(p.releases); i++ {
-		if p.releases[i].Yanked {
-			continue
-		}
-		closes := m.held.exceeds(p.cover[i])
-		better := m.best < 0 ||
-			(closes && !m.closes) ||
-			(closes == m.closes && p.risk[i] <= p.risk[m.best])
-		if better {
-			m.best, m.closes = i, closes
-		}
-	}
-	if m.best >= 0 && !m.closes && p.risk[m.best] > m.risk {
-		m.best = -1
-	}
 	p.moves[running.Key()] = m
 	return m
 }

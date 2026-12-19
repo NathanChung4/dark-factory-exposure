@@ -3,83 +3,104 @@ package planner
 import (
 	"cmp"
 	"container/heap"
-	"math"
 	"slices"
+	"strconv"
+	"strings"
 
 	"exposure/internal/version"
 )
 
-// Tuning values, chosen by measuring whole quarters (see tools/).
-const (
-	// flagCaution scales the chance of a later exploit flag: a flag that does
-	// arrive can still be answered then, so it counts for less than its odds.
-	flagCaution = 0.3
-	// queueDays is added to the wait for the next window: a deployment passed
-	// over today is likely to be passed over again.
-	queueDays = 6.0
-	// A fix announced but not yet released would need a second upgrade of the
-	// same package, so while it is expected (see pendingDays) an upgrade that
-	// leaves its advisory open is worth only this share of its value.
-	pendingDiscount = 0.25
-	// ahead scales the value of an upgrade that closes nothing today but moves
-	// off versions a later advisory is likely to contain.
-	ahead = 10.0
-	// behindHalf is how many releases behind the newest make a future advisory
-	// half as likely to matter as it can.
-	behindHalf = 2.0
-)
-
-// Priors for how often advisories arrive for a package.
-const (
-	priorAdvisories = 0.5
-	priorDays       = 30.0
-)
-
 // Plan fills the slots with what would lose the most by waiting. An upgrade is
 // worth the weight it removes for as long as the deployment would otherwise wait
-// for another chance. A slot goes to whatever is worth most together: one plain
-// upgrade, or every deployment that one version of another package serves. Spare
-// slots move deployments off old releases.
+// for another chance. What is bought is an offer: one upgrade, or the upgrades
+// that requirements tie together, for one deployment or, where slots are shared,
+// for every deployment that can use them. Offers are taken in order of worth for
+// each new slot. Then rule 4 is seen to.
 func Plan(in Input) []Upgrade {
-	b := newBoard(in)
-	b.fill()
-	b.ride()
-	b.complete()
-	b.ride()
-	return b.upgrades()
+	b := newBoard(&in)
+	for {
+		b.fill()
+		if !b.complete() {
+			return b.upgrades()
+		}
+	}
 }
 
-// member is one package of a deployment that today's plan may upgrade.
-type member struct {
-	d      *Deployment
-	pkg    version.Package
-	state  *packageState
-	move   *move
-	fixBy  map[string]int64 // fix-by days of its open exposures, by advisory
-	wait   float64          // days it would otherwise wait for another chance
-	chosen int              // the release it moves to, or -1
+// unit is one deployment that today's plan may upgrade.
+type unit struct {
+	d       *Deployment
+	a       assignment
+	members []*member // per variable; nil when nothing newer is released
+	reach   []reach   // the offers that could move something here
 }
 
-// offer is one slot's worth of upgrades: the members it can move to a release.
+type reach struct {
+	o *offer
+	i int // the unit's place among the offer's units
+}
+
+// pick is a package and the release an offer moves it to.
+type pick struct {
+	pkg version.Package
+	to  int
+}
+
+// offer is a set of upgrades that can be bought together.
 type offer struct {
-	members []*member
-	target  int
-	value   float64 // an upper bound once any member has been taken
+	picks []pick // by package
+	units []*unit
+	gains []float64 // per unit, what it would gain now
+
+	value float64 // the sum of the gains
+	cost  int     // slots it would newly take
+	stale bool    // waiting to be totalled
+	at    int     // place in the heap, -1 outside it
 }
 
 // board is the state of one plan being made.
 type board struct {
-	day, slots, used int64
-	pendingDays      int64
-	members          []*member // by deployment, then package
-	offers           offerHeap
-	targets          map[version.Package][]int // releases that hold a slot
+	day         int64
+	pendingDays int64
+	ledger      *ledger
+	units       []*unit // by deployment
+	offers      offerHeap
+	known       map[string]*offer
+	byPick      map[pick][]*offer // shared offers, by what they buy
+	running     map[version.Package][]*unit
+
+	failed map[attempt]bool // sets searched for in vain
 }
 
-func newBoard(in Input) *board {
-	b := &board{day: in.Day, slots: max(0, in.Slots), targets: map[version.Package][]int{}}
-	catalog := newCatalog(&in)
-	b.pendingDays = pendingDays(catalog)
+// attempt is what a search for a closing set depends on.
+type attempt struct {
+	shape        *shape
+	at           int
+	moved, taken int
+	deploymentID string // set once the unit has moves of its own
+}
+
+func newBoard(in *Input) *board {
+	catalog := newCatalog(in)
+	b := &board{
+		day:         in.Day,
+		pendingDays: pendingDays(catalog),
+		ledger:      newLedger(in.Slots),
+		known:       map[string]*offer{},
+		byPick:      map[pick][]*offer{},
+		running:     map[version.Package][]*unit{},
+		failed:      map[attempt]bool{},
+	}
+	b.seat(in, newShapes(catalog))
+	b.propose()
+	for _, o := range b.known {
+		b.value(o)
+	}
+	heap.Init(&b.offers)
+	return b
+}
+
+// seat lays out the deployments the plan may upgrade.
+func (b *board) seat(in *Input, shapes *shapes) {
 	fixBy := make(map[pair]map[string]int64, len(in.Exposures))
 	for _, e := range in.Exposures {
 		key := pair{e.DeploymentID, e.Package}
@@ -88,64 +109,340 @@ func newBoard(in Input) *board {
 		}
 		fixBy[key][e.AdvisoryID] = e.FixBy
 	}
-
 	deployments := make([]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
 		deployments[i] = &in.Deployments[i]
 	}
 	slices.SortFunc(deployments, func(a, b *Deployment) int { return cmp.Compare(a.ID, b.ID) })
-	groups := map[version.Package][]*member{}
 	for _, d := range deployments {
-		if !d.available(in.Day) {
+		if !d.available(b.day) {
 			continue
 		}
-		wait := float64(d.nextAvailable(in.Day)-in.Day) + queueDays
-		for _, pkg := range sortedPackages(d.Packages) {
-			state := catalog[pkg]
-			if state == nil {
+		wait := float64(d.nextAvailable(b.day)-b.day) + queueDays
+		s := shapes.of(d.Packages)
+		u := &unit{d: d, a: newAssignment(s), members: make([]*member, len(s.vars))}
+		for i, v := range s.vars {
+			if v.state == nil || v.move.next == len(v.state.releases) {
 				continue
 			}
-			m := &member{d: d, pkg: pkg, state: state, move: state.from(d.Packages[pkg]),
-				fixBy: fixBy[pair{d.ID, pkg}], wait: wait, chosen: -1}
-			if m.move.best < 0 {
-				continue
-			}
-			b.members = append(b.members, m)
-			if pkg.Ecosystem == version.Plain {
-				b.offers = append(b.offers, &offer{members: []*member{m}, target: m.move.best})
-			} else {
-				groups[pkg] = append(groups[pkg], m)
-			}
+			u.members[i] = &member{d: d, state: v.state, move: v.move, fixBy: fixBy[pair{d.ID, v.pkg}], wait: wait}
+			b.running[v.pkg] = append(b.running[v.pkg], u)
 		}
+		b.units = append(b.units, u)
 	}
-	for _, members := range groups {
-		b.offers = append(b.offers, groupOffers(members)...)
-	}
-	for _, o := range b.offers {
-		o.value = b.worth(o)
-	}
-	heap.Init(&b.offers)
-	return b
 }
 
-// groupOffers offers each release that some member of one package prefers.
-func groupOffers(members []*member) []*offer {
-	var targets []int
-	for _, m := range members {
-		targets = append(targets, m.move.best)
-	}
-	slices.Sort(targets)
-	var offers []*offer
-	for _, target := range slices.Compact(targets) {
-		o := &offer{target: target}
-		for _, m := range members {
-			if m.move.next <= target {
-				o.members = append(o.members, m)
+// propose makes the offers: for each package of each deployment the release to
+// prefer if it can move alone, and where that closes nothing for a package that
+// is exposed, the smallest set of upgrades that does.
+func (b *board) propose() {
+	alone := newLedger(1 << 30) // nothing taken, room for any set
+	for _, u := range b.units {
+		for i, m := range u.members {
+			if m == nil {
+				continue
+			}
+			v := &u.a.shape.vars[i]
+			single := u.a.shape.single(i)
+			if single >= 0 {
+				b.offer(u, []pick{{v.pkg, single}})
+			}
+			if !v.exposed() || (single >= 0 && v.closes(single)) {
+				continue
+			}
+			if v.sets == nil {
+				fresh := newAssignment(u.a.shape)
+				set, _ := smallestSet(&fresh, u.d.ID, alone, i, v.closes)
+				v.sets = [][]step{set}
+			}
+			for _, set := range v.sets {
+				if len(set) > 0 {
+					b.offer(u, b.picks(u.a.shape, set))
+				}
 			}
 		}
-		offers = append(offers, o)
 	}
-	return offers
+}
+
+// picks names the upgrades of a set, by package.
+func (b *board) picks(s *shape, set []step) []pick {
+	picks := make([]pick, len(set))
+	for i, st := range set {
+		picks[i] = pick{s.vars[st.at].pkg, st.to}
+	}
+	slices.SortFunc(picks, func(a, b pick) int { return a.pkg.Compare(b.pkg) })
+	return picks
+}
+
+// offer adds the offer of the picks, unless it is there. A plain upgrade takes a
+// slot of its own, so a plain offer is for the one deployment; any other is for
+// every deployment that runs one of its packages at an older release, and each
+// of its picks is offered on its own too, to be ridden once its slot is taken.
+func (b *board) offer(u *unit, picks []pick) {
+	shared := picks[0].pkg.Ecosystem != version.Plain
+	var name strings.Builder
+	if !shared {
+		name.WriteString(u.d.ID)
+	}
+	for _, p := range picks {
+		for _, part := range []string{string(p.pkg.Ecosystem), p.pkg.Name, strconv.Itoa(p.to)} {
+			name.WriteByte(0)
+			name.WriteString(part)
+		}
+	}
+	if _, ok := b.known[name.String()]; ok {
+		return
+	}
+	o := &offer{picks: picks, at: -1}
+	b.known[name.String()] = o
+	if !shared {
+		b.reach(o, u)
+		return
+	}
+	seen := map[*unit]bool{}
+	for _, p := range picks {
+		b.byPick[p] = append(b.byPick[p], o)
+		for _, other := range b.running[p.pkg] {
+			if at := other.a.shape.local[p.pkg]; !seen[other] && p.to >= other.members[at].move.next {
+				seen[other] = true
+				b.reach(o, other)
+			}
+		}
+		if len(picks) > 1 {
+			b.offer(u, []pick{p})
+		}
+	}
+}
+
+func (b *board) reach(o *offer, u *unit) {
+	u.reach = append(u.reach, reach{o, len(o.units)})
+	o.units = append(o.units, u)
+}
+
+// apply moves what the offer can move on the unit: as much of it as rule 3
+// allows and as is worth making. It returns the gain; the moves it made are the
+// ones after those the unit had.
+func (b *board) apply(o *offer, u *unit) float64 {
+	a := &u.a
+	base := len(a.moved)
+	for _, p := range o.picks {
+		at, runs := a.shape.local[p.pkg]
+		if runs && a.to[at] < 0 && u.members[at] != nil && p.to >= u.members[at].move.next {
+			a.set(at, p.to)
+		}
+	}
+	// Leave out what rule 3 would not allow with the rest.
+	for len(a.moved) > base {
+		remove := -1
+		a.flaws(func(f flaw) bool {
+			remove = f.holder
+			if !slices.Contains(a.moved[base:], remove) {
+				remove = f.required
+			}
+			return false
+		})
+		if remove < 0 {
+			break
+		}
+		a.drop(remove)
+	}
+	// Leave out what only loses, where the rest stands without it.
+	var sum float64
+	for i := len(a.moved) - 1; i >= base; i-- {
+		at, to := a.moved[i], a.to[a.moved[i]]
+		gain := b.gain(u.members[at], to)
+		if gain <= 0 && len(a.moved)-base > 1 {
+			a.drop(at)
+			if a.valid() {
+				continue
+			}
+			a.set(at, to)
+		}
+		sum += gain
+	}
+	return sum
+}
+
+// gainOf is what the offer would gain on the unit now.
+func (b *board) gainOf(o *offer, u *unit) float64 {
+	base := len(u.a.moved)
+	gain := b.apply(o, u)
+	for len(u.a.moved) > base {
+		u.a.undo()
+	}
+	return max(0, gain)
+}
+
+// value works the offer out afresh and puts it where it belongs in the heap.
+func (b *board) value(o *offer) {
+	o.gains = make([]float64, len(o.units))
+	for i, u := range o.units {
+		o.gains[i] = b.gainOf(o, u)
+	}
+	b.total(o)
+}
+
+func (b *board) total(o *offer) {
+	o.value = 0
+	for _, gain := range o.gains {
+		o.value += gain
+	}
+	o.cost = 0
+	for _, p := range o.picks {
+		if !b.ledger.taken[b.slot(o.units[0], p)] {
+			o.cost++
+		}
+	}
+	switch {
+	case o.at >= 0:
+		heap.Fix(&b.offers, o.at)
+	case o.value > 0:
+		heap.Push(&b.offers, o)
+	}
+}
+
+// slot is what the pick takes; for a shared one any unit says the same.
+func (b *board) slot(u *unit, p pick) slot {
+	return slotOf(u.d.ID, p.pkg, b.release(u, p).Version)
+}
+
+func (b *board) release(u *unit, p pick) Release {
+	return u.a.shape.vars[u.a.shape.local[p.pkg]].state.releases[p.to]
+}
+
+// fill takes offers, best first, while any can be had. One that costs more than
+// is left comes back if a slot it needs is taken for another.
+func (b *board) fill() {
+	for b.offers.Len() > 0 {
+		o := heap.Pop(&b.offers).(*offer)
+		if o.value <= 0 || o.cost > b.ledger.left() {
+			continue
+		}
+		var changed []*unit
+		for i, u := range o.units {
+			if o.gains[i] > 0 {
+				base := len(u.a.moved)
+				b.apply(o, u)
+				if len(u.a.moved) > base {
+					changed = append(changed, u)
+				}
+			}
+		}
+		b.settle(changed, 0)
+	}
+}
+
+// settle records the slots the units' new moves take and revalues the offers
+// that those moves or slots change. New moves are those after the first from
+// of each unit's, or all of them when from is unknown.
+func (b *board) settle(changed []*unit, from int) {
+	var taken []pick
+	for _, u := range changed {
+		for _, at := range u.a.moved[from:] {
+			p := pick{u.a.shape.vars[at].pkg, u.a.to[at]}
+			if s := b.slot(u, p); !b.ledger.taken[s] {
+				b.ledger.taken[s] = true
+				if p.pkg.Ecosystem != version.Plain {
+					taken = append(taken, p)
+					b.offer(u, []pick{p}) // for others to ride
+				}
+			}
+		}
+	}
+	// Each offer is totalled once, however many of its units changed.
+	var stale []*offer
+	mark := func(o *offer) {
+		if !o.stale {
+			o.stale = true
+			stale = append(stale, o)
+		}
+	}
+	for _, u := range changed {
+		for _, r := range u.reach {
+			if r.i < len(r.o.gains) {
+				r.o.gains[r.i] = b.gainOf(r.o, u)
+				mark(r.o)
+			}
+		}
+	}
+	for _, p := range taken {
+		for _, o := range b.byPick[p] {
+			mark(o)
+		}
+	}
+	for _, o := range stale {
+		o.stale = false
+		if o.gains == nil {
+			b.value(o)
+		} else {
+			b.total(o)
+		}
+	}
+}
+
+// complete sees to rule 4: while some set of upgrades of one deployment that the
+// slots left allow would close an exposure, make it, the weightiest exposure
+// first. It reports whether it made any.
+func (b *board) complete() bool {
+	type want struct {
+		u      *unit
+		at     int
+		weight float64
+	}
+	var wants []want
+	for _, u := range b.units {
+		for at, m := range u.members {
+			if m == nil || !u.a.shape.vars[at].exposed() || u.a.to[at] >= 0 {
+				continue
+			}
+			var weight float64
+			for i := range m.move.held.all() {
+				weight += m.state.weights[i]
+			}
+			wants = append(wants, want{u, at, weight * float64(u.d.Criticality)})
+		}
+	}
+	slices.SortStableFunc(wants, func(a, b want) int { return cmp.Compare(b.weight, a.weight) })
+
+	made := false
+	for _, w := range wants {
+		u := w.u
+		if u.a.to[w.at] >= 0 {
+			continue
+		}
+		key := attempt{u.a.shape, w.at, len(u.a.moved), len(b.ledger.taken), ""}
+		if len(u.a.moved) > 0 {
+			key.deploymentID = u.d.ID
+		}
+		if b.failed[key] {
+			continue
+		}
+		set, ok := smallestSet(&u.a, u.d.ID, b.ledger, w.at, u.a.shape.vars[w.at].closes)
+		if !ok {
+			b.failed[key] = true
+			continue
+		}
+		base := len(u.a.moved)
+		for _, s := range set {
+			u.a.set(s.at, s.to)
+		}
+		b.settle([]*unit{u}, base)
+		made = true
+	}
+	return made
+}
+
+func (b *board) upgrades() []Upgrade {
+	upgrades := []Upgrade{}
+	for _, u := range b.units {
+		for at, to := range u.a.to {
+			if to >= 0 {
+				v := &u.a.shape.vars[at]
+				upgrades = append(upgrades, Upgrade{u.d.ID, v.pkg, v.state.releases[to].Version})
+			}
+		}
+	}
+	return upgrades
 }
 
 func sortedPackages(packages map[version.Package]version.Version) []version.Package {
@@ -157,200 +454,36 @@ func sortedPackages(packages map[version.Package]version.Version) []version.Pack
 	return list
 }
 
-// worth is what an offer's slot would gain for members not yet moved.
-func (b *board) worth(o *offer) float64 {
-	var sum float64
-	for _, m := range o.members {
-		if m.chosen < 0 {
-			sum += max(0, b.gain(m, o.target))
-		}
-	}
-	return sum
-}
-
-// fill gives slots to the offers in order of worth. Worth only falls as members
-// are taken, so an offer is revalued when it reaches the top.
-func (b *board) fill() {
-	for b.used < b.slots && b.offers.Len() > 0 {
-		o := b.offers[0]
-		value := b.worth(o)
-		if value <= 0 {
-			heap.Pop(&b.offers)
-			continue
-		}
-		if value < o.value {
-			o.value = value
-			heap.Fix(&b.offers, 0)
-			continue
-		}
-		heap.Pop(&b.offers)
-		b.take(o.members[0].pkg, o.target)
-		for _, m := range o.members {
-			if m.chosen < 0 && b.gain(m, o.target) > 0 {
-				m.chosen = o.target
-			}
-		}
-	}
-}
-
-// take spends a slot on a release of a package.
-func (b *board) take(pkg version.Package, target int) {
-	b.used++
-	if pkg.Ecosystem != version.Plain {
-		b.targets[pkg] = append(b.targets[pkg], target)
-	}
-}
-
-// ride moves members, at no cost, to the best release that already holds a slot.
-func (b *board) ride() {
-	for _, m := range b.members {
-		var best float64
-		if m.chosen >= 0 {
-			best = b.gain(m, m.chosen)
-		}
-		for _, target := range b.targets[m.pkg] {
-			if target < m.move.next {
-				continue
-			}
-			if gain := b.gain(m, target); gain > best {
-				m.chosen, best = target, gain
-			}
-		}
-	}
-}
-
-// complete sees to rule 4: while a slot is left, or without one, no upgrade that
-// would close an exposure is left out.
-func (b *board) complete() {
-	for _, m := range b.members {
-		if m.chosen >= 0 || !m.move.closes {
-			continue
-		}
-		free := slices.IndexFunc(b.targets[m.pkg], func(target int) bool {
-			return target >= m.move.next && m.move.held.exceeds(m.state.cover[target])
-		})
-		switch {
-		case free >= 0:
-			m.chosen = b.targets[m.pkg][free]
-		case b.used < b.slots:
-			b.take(m.pkg, m.move.best)
-			m.chosen = m.move.best
-		}
-	}
-}
-
-func (b *board) upgrades() []Upgrade {
-	upgrades := []Upgrade{}
-	for _, m := range b.members {
-		if m.chosen >= 0 {
-			upgrades = append(upgrades, Upgrade{m.d.ID, m.pkg, m.state.releases[m.chosen].Version})
-		}
-	}
-	return upgrades
-}
-
-// gain is the value of moving the member to a newer release: the weight it saves
-// over the days it would otherwise wait, and the later advisories it avoids.
-func (b *board) gain(m *member, target int) float64 {
-	p, day := m.state, b.day
-	var value float64
-	if m.move.held.exceeds(p.cover[target]) {
-		value = m.closingValue(target, day)
-		if m.leavesFixPending(target, day, b.pendingDays) {
-			value *= pendingDiscount
-		}
-	} else {
-		value = -m.openingValue(target)
-	}
-	return (value + m.aheadValue(target, day)) * float64(m.d.Criticality)
-}
-
-// nextAvailable returns the first day after day on which the deployment can be
-// upgraded, looking no further than the longest quarter.
-func (d *Deployment) nextAvailable(day int64) int64 {
-	const horizon = 180
-	next := day + 1
-	for next < day+horizon && !d.available(next) {
-		next++
-	}
-	return next
-}
-
-// closingValue is the weight per unit of criticality that the move saves over
-// the days it would otherwise wait, counting the days past a fix-by day.
-func (m *member) closingValue(target int, day int64) float64 {
-	p, after := m.state, m.state.cover[target]
-	var value float64
-	for i := range m.move.held.all() {
-		if after.has(i) {
-			continue
-		}
-		late := 0.0
-		if due, ok := m.fixBy[p.advisories[i].ID]; ok {
-			late = math.Min(m.wait, math.Max(0, float64(day-due)+m.wait-1))
-		}
-		value += p.weights[i] * (m.wait + (overdueFactor-1)*late)
-	}
-	return value - m.openingValue(target)
-}
-
-// openingValue is what the exposures the move would open add over the same days.
-func (m *member) openingValue(target int) float64 {
-	var value float64
-	for i := range m.state.cover[target].all() {
-		if !m.move.held.has(i) {
-			value += m.state.weights[i] * m.wait
-		}
-	}
-	return value
-}
-
-// leavesFixPending reports whether the move leaves open a recent advisory whose
-// announced fix has not been released yet.
-func (m *member) leavesFixPending(target int, day, pendingDays int64) bool {
-	p := m.state
-	newest := p.releases[len(p.releases)-1].Version
-	unreleased := func(r version.Range) bool { return r.Fixed != nil && r.Fixed.Compare(newest) > 0 }
-	for i := range m.move.held.all() {
-		a := p.advisories[i]
-		if p.cover[target].has(i) && day-a.PublishedDay <= pendingDays && slices.ContainsFunc(a.Ranges, unreleased) {
-			return true
-		}
-	}
-	return false
-}
-
-// aheadValue estimates the weight per unit of criticality that advisories yet to
-// come would add to the running version but not to the target: the further behind
-// the newest release a version is, the likelier a new advisory contains it.
-func (m *member) aheadValue(target int, day int64) float64 {
-	p := m.state
-	rate := (float64(len(p.advisories)) + priorAdvisories) / (float64(day) + priorDays)
-	exposed := func(behind int) float64 {
-		return float64(behind) / (float64(behind) + behindHalf)
-	}
-	return ahead * rate * (exposed(len(p.releases)-m.move.next) - exposed(len(p.releases)-1-target))
-}
-
-// offerHeap keeps the offer of greatest worth on top; ties go by package, release
-// and first deployment so that the plan is the same every time.
+// offerHeap keeps on top the offer worth most for each slot it takes, those that
+// take none first; ties go by what is bought and for whom, so that the plan is
+// the same every time.
 type offerHeap []*offer
 
-func (h offerHeap) Len() int      { return len(h) }
-func (h offerHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h offerHeap) Len() int { return len(h) }
+func (h offerHeap) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].at, h[j].at = i, j
+}
 func (h offerHeap) Less(i, j int) bool {
 	a, b := h[i], h[j]
 	return cmp.Or(
-		cmp.Compare(b.value, a.value),
-		a.members[0].pkg.Compare(b.members[0].pkg),
-		cmp.Compare(b.target, a.target),
-		cmp.Compare(a.members[0].d.ID, b.members[0].d.ID),
+		cmp.Compare(min(a.cost, 1), min(b.cost, 1)),
+		cmp.Compare(b.value*float64(max(a.cost, 1)), a.value*float64(max(b.cost, 1))),
+		slices.CompareFunc(a.picks, b.picks, func(x, y pick) int {
+			return cmp.Or(x.pkg.Compare(y.pkg), cmp.Compare(y.to, x.to))
+		}),
+		cmp.Compare(a.units[0].d.ID, b.units[0].d.ID),
 	) < 0
 }
-func (h *offerHeap) Push(x any) { *h = append(*h, x.(*offer)) }
+func (h *offerHeap) Push(x any) {
+	o := x.(*offer)
+	o.at = len(*h)
+	*h = append(*h, o)
+}
 func (h *offerHeap) Pop() any {
 	old := *h
 	last := old[len(old)-1]
+	last.at = -1
 	*h = old[:len(old)-1]
 	return last
 }
