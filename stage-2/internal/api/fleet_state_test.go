@@ -251,3 +251,36 @@ func TestRetriesFromManyBlocksOfReplies(t *testing.T) {
 	s.restart()
 	check("restarted", s)
 }
+
+// An edit that a decoder would overlook still makes a document one this service
+// did not produce.
+func TestImportRefusesEditsADecoderOverlooks(t *testing.T) {
+	s := exposed(t)
+	s.post(200, "/tokens", "ops", `{"role":"scanner","token":"scan-2","day":6}`)
+	exported := s.get(200, "/_test/export", "")
+	fresh := start(t)
+	empty := fresh.get(200, "/_test/export", "")
+
+	edit := func(document, old, new string) string {
+		t.Helper()
+		if !strings.Contains(document, old) {
+			t.Fatalf("no %s in %s", old, document)
+		}
+		return strings.Replace(document, old, new, 1)
+	}
+	for _, document := range []string{
+		edit(exported, `"day":`, `"Day":`),
+		edit(exported, `"day":`, `"day":6,"day":`),
+		edit(exported, `"format":`, `"format":"exposure-state-2","format":`),
+		edit(exported, `,"exploited_day":null`, ``),
+		edit(exported, `"criticality":`, `"freezes":[],"criticality":`),
+		edit(exported, `"criticality":`, `"yanked_day":null,"criticality":`),
+		edit(exported, `"state":{`, `"state":{"planned_days":[],`),
+		edit(empty, `"replies":[]`, `"replies":null`),
+		edit(empty, `,"replies":[]`, ``),
+	} {
+		s.refused(422, "validation_failed", "POST", "/_test/import", "", "", document)
+	}
+	// Other escapes and another order of members say the same.
+	s.expect(204, "POST", "/_test/import", "", "", edit(exported, `"day":`, `"\u0064ay":`))
+}

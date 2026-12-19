@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"maps"
 	"slices"
 
@@ -16,9 +15,10 @@ import (
 
 // An export is one JSON document: a format name, a digest, the state and the
 // remembered replies, which travel packed in blocks. The digest covers the
-// canonical encoding of the state and the blocks, so a document survives being
-// parsed and written again by a client, while one that was altered or made
-// elsewhere does not import.
+// canonical encoding of the state and the blocks. An import takes a document
+// that says, member for member, what the service would write and whose digest
+// holds: it survives being parsed and written again by a client, while one that
+// was altered or made elsewhere does not import.
 const (
 	format = "exposure-state-2"
 	// stageOneFormat is what stage 1 exported: the same state, with each reply
@@ -74,26 +74,39 @@ func (s *Store) Export() ([]byte, error) {
 		return nil, err
 	}
 
-	return encodeDocument(state, current()), nil
+	return writeBlocks(state, current()), nil
 }
 
-func encodeDocument(state []byte, blocks []string) []byte {
+// writeBlocks writes the document of a state and its blocks of replies.
+func writeBlocks(state []byte, blocks []string) []byte {
+	return writeDocument(format, blockDigest(state, blocks), state, quoted(blocks))
+}
+
+// quoted makes each block a JSON string; base64 needs no escaping.
+func quoted(blocks []string) [][]byte {
+	encoded := make([][]byte, len(blocks))
+	for i, block := range blocks {
+		encoded[i] = []byte(`"` + block + `"`)
+	}
+	return encoded
+}
+
+// writeDocument writes a document whose state and replies are already encoded.
+func writeDocument(format, digest string, state []byte, replies [][]byte) []byte {
 	size := len(state) + 256
-	for _, block := range blocks {
-		size += len(block) + 3
+	for _, reply := range replies {
+		size += len(reply) + 1
 	}
 	var out bytes.Buffer
 	out.Grow(size)
-	out.WriteString(`{"format":"` + format + `","digest":"` + blockDigest(state, blocks) + `","state":`)
+	out.WriteString(`{"format":"` + format + `","digest":"` + digest + `","state":`)
 	out.Write(state)
 	out.WriteString(`,"replies":[`)
-	for i, block := range blocks {
+	for i, reply := range replies {
 		if i > 0 {
 			out.WriteByte(',')
 		}
-		out.WriteByte('"')
-		out.WriteString(block) // base64 needs no escaping
-		out.WriteByte('"')
+		out.Write(reply)
 	}
 	out.WriteString(`]}`)
 	return out.Bytes()
@@ -112,7 +125,7 @@ func (s *Store) Import(data []byte) error {
 	if err != nil {
 		return err
 	}
-	entry, err := json.Marshal(record{Import: encodeDocument(encoded, kept.current()())})
+	entry, err := json.Marshal(record{Import: writeBlocks(encoded, kept.current()())})
 	if err != nil {
 		return err
 	}
@@ -127,7 +140,7 @@ func (s *Store) Import(data []byte) error {
 
 func decodeDocument(data []byte) (*State, replies, error) {
 	var doc document
-	if err := decodeStrict(data, &doc); err != nil {
+	if err := json.Unmarshal(data, &doc); err != nil {
 		return nil, replies{}, ErrDocument
 	}
 	state, err := json.Marshal(doc.State)
@@ -135,70 +148,62 @@ func decodeDocument(data []byte) (*State, replies, error) {
 		return nil, replies{}, ErrDocument
 	}
 	var kept replies
+	var written [][]byte // the replies as the service writes them
 	switch doc.Format {
 	case format:
-		kept, err = blockReplies(state, doc.Replies, doc.Digest)
+		kept, written, err = blockReplies(state, doc.Replies, doc.Digest)
 	case stageOneFormat:
-		kept, err = stageOneReplies(state, doc.Replies, doc.Digest)
+		kept, written, err = stageOneReplies(state, doc.Replies, doc.Digest)
 	default:
 		err = ErrDocument
 	}
-	if err != nil {
+	// Decoding overlooks some edits, such as a member added, left out or
+	// spelled in other letters.
+	if err != nil || !sameValue(data, writeDocument(doc.Format, doc.Digest, state, written)) {
 		return nil, replies{}, ErrDocument
 	}
 	return doc.State.restore(), kept, nil
 }
 
-// decodeStrict reads exactly one JSON value, with no field that into lacks.
-func decodeStrict(data []byte, into any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(into); err != nil {
-		return err
-	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return ErrDocument
-	}
-	return nil
-}
-
 // blockReplies reads the replies of a document whose digest is sum.
-func blockReplies(state []byte, encoded []json.RawMessage, sum string) (replies, error) {
+func blockReplies(state []byte, encoded []json.RawMessage, sum string) (replies, [][]byte, error) {
 	blocks := make([]string, len(encoded))
 	for i, data := range encoded {
 		if err := json.Unmarshal(data, &blocks[i]); err != nil {
-			return replies{}, err
+			return replies{}, nil, err
 		}
 	}
 	if blockDigest(state, blocks) != sum {
-		return replies{}, ErrDocument
+		return replies{}, nil, ErrDocument
 	}
 	var kept replies
 	for _, block := range blocks {
 		if err := kept.loadBlock(block); err != nil {
-			return replies{}, err
+			return replies{}, nil, err
 		}
 	}
-	return kept, nil
+	return kept, quoted(blocks), nil
 }
 
 // stageOneReplies is blockReplies for a stage 1 document.
-func stageOneReplies(state []byte, encoded []json.RawMessage, sum string) (replies, error) {
+func stageOneReplies(state []byte, encoded []json.RawMessage, sum string) (replies, [][]byte, error) {
 	var kept replies
+	written := make([][]byte, len(encoded))
 	hash := sha256.New()
 	hash.Write(state)
-	for _, data := range encoded {
+	for i, data := range encoded {
 		var reply Reply
-		if err := decodeStrict(data, &reply); err != nil {
-			return replies{}, err
+		if err := json.Unmarshal(data, &reply); err != nil {
+			return replies{}, nil, err
 		}
+		written[i] = kept.add(reply)
 		hash.Write(newline)
-		hash.Write(kept.add(reply))
+		hash.Write(written[i])
 	}
 	if hex.EncodeToString(hash.Sum(nil)) != sum {
-		return replies{}, ErrDocument
+		return replies{}, nil, ErrDocument
 	}
-	return kept, nil
+	return kept, written, nil
 }
 
 func blockDigest(state []byte, blocks []string) string {
