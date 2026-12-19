@@ -6,8 +6,8 @@ import threading
 import pytest
 
 from model import Play
-from support import (FEED, OPS, SCANNER, Service, advisory, fleet, kill_and_start, like, ok,
-                     refused, team_token, together)
+from support import (FEED, OPS, SCANNER, Service, advisory, deployment, fleet, kill_and_start,
+                     like, ok, refused, team_token, together)
 
 IDS = [f"d{n}" for n in range(12)]
 
@@ -170,6 +170,33 @@ def test_a_fleet_goes_on_after_kills_and_imports(svc):
         played.play(1)
         if day % 8 == 0:
             played.compare_records()
+
+
+@pytest.mark.parametrize("move", ["kill", "import", "import and kill"])
+def test_yanks_and_freezes_still_hold(svc, move):
+    """Their effect on later plans, not only their records, survives."""
+    ok(svc.reset(fleet([deployment("d1"), deployment("d2", "t2")])), 204)
+    p = ("heron", "libz")
+    for version in ("1.0", "2.0", "3.0"):
+        ok(svc.release(p, version), 201)
+    ok(svc.advise("A1", p, [(None, "2.0")]), 201)
+    for d in ("d1", "d2"):
+        ok(svc.scan(d, {p: "1.0.0"}))
+    ok(svc.yank(p, "2.0.0", 1))
+    ok(svc.freeze("d1", 3, 4, 1, team_token("t1")), 201)
+    ok(svc.freeze("d1", 6, 6, 1), 201)
+    if "import" in move:
+        document = ok(svc.get("/_test/export"))
+        ok(svc.reset(fleet()), 204)
+        ok(svc.send("POST", "/_test/import", body=document), 204)
+    if "kill" in move:
+        kill_and_start()
+        svc.reconnect()
+    refused(svc.yank(p, "2.0", 1), 409, "already_yanked")
+    for day in range(2, 8):
+        ups = ok(svc.plan(day, 1), 201)["plan"]["upgrades"]
+        assert sorted((u["deployment_id"], u["version"]) for u in ups) == [
+            (d, "3.0") for d in ("d1", "d2") if d == "d2" or day not in (3, 4, 6)], day
 
 
 # --- export and import -------------------------------------------------------------------

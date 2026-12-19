@@ -64,5 +64,7 @@ def stage_1():
 
 
 def pytest_terminal_summary(terminalreporter):
+    took, what = support.SLOWEST
+    terminalreporter.write_line(f"slowest request {took:.3f} s: {what}")
     for line in support.REPORT:
         terminalreporter.write_line(line)

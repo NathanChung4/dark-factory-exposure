@@ -1,21 +1,25 @@
-# Stage 1 requirements ledger
+# Stage 2 requirements ledger
 
-133 requirements of the stage 1 specification, §1 to §14, each with the sentence it comes
-from. 131 have a check here; the others say why not. Section `1.3` is rule 3 of §1.
+223 requirements, each with the sentence it comes from: 133 of the stage 1 specification, §1 to
+§14, and 90 of stage 2. 221 have a check here; the other two say why not. Section `1.3` is rule 3
+of §1. All stage 1 checks run against this service too.
 
-Run everything against a container built from a commit: `stage-1/tests/spec/run.sh [commit]`.
+Run everything against a container built from a commit: `stage-2/tests/spec/run.sh [commit]`.
 The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out and
-takes under a minute. The quarters print their scores after the run.
+takes about a minute and a half. The quarters print their scores after the run.
 Or against a service that is already up, with `CONTAINER` naming the container the restart
 checks may kill:
 
 ```
-BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-1/tests/spec
+BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-2/tests/spec
 ```
 
 Every check goes through `support.Service`, which holds each answer to the 1 s limit of §2
 (10 s for reset and import) and each refusal to the error shape of §4. `model.py` is an
-independent model of exposures, weights and the rules of a plan.
+independent model of exposures, weights, slots, yanks, freezes and the rules of a plan, and
+`versions.py` an independent implementation of the four version orders. The upgrade checks build
+the stage 1 service from the folder beside this stage's; the browser checks need Playwright's
+Chromium. The run ends with its slowest request.
 
 | # | § | Requirement | Covered by |
 |---|---|---|---|
@@ -153,9 +157,104 @@ independent model of exposures, weights and the rules of a plan.
 | 132 | 14 | Stop when the plan has `slots` upgrades or the list ends. | `test_s14_starting_policy::test_random_fleets` |
 | 133 | 14 | A service that plans better than this policy ends the same quarter with a lower one. | `test_quarters::test_default_quarter`<br>`test_quarters::test_largest_quarter` |
 
+## Stage 2
+
+| # | Section | Requirement | Covered by |
+|---|---|---|---|
+| 134 | Intro | The stage-1 requirements continue to apply, with the changes below. | rows 1 to 133 above, run against this service |
+| 135 | Ecosystems | Every package belongs to an **ecosystem**: `plain`, `wren`, `heron` or `crane`. | `test_s21_ecosystems::test_one_name_in_four_ecosystems`<br>`test_s06_bodies::test_bad_fields` |
+| 136 | Ecosystems | `libz` in `wren` and `libz` in `crane` are two packages, each with its own releases and advisories. | `test_s21_ecosystems::test_one_name_in_four_ecosystems`<br>`test_s21_ecosystems::test_the_same_text_is_a_release_of_one_ecosystem_only` |
+| 137 | Ecosystems | A deployment may run both. | `test_s21_ecosystems::test_one_name_in_four_ecosystems` |
+| 138 | Ecosystems | Without it, the package is in `plain`. | `test_s21_ecosystems::test_without_an_ecosystem_it_is_plain` |
+| 139 | Ecosystems | Any other value is `422 validation_failed`. (bodies) | `test_s06_bodies::test_bad_fields` |
+| 140 | Ecosystems | Wherever §1-§14 speak of a package, they mean a package in its ecosystem. | `test_s10_plans::test_random_fleets_match_the_model`<br>`test_s21_ecosystems::test_one_name_in_four_ecosystems` |
+| 141 | Ecosystems | Every record that names a package carries its ecosystem beside it (release, advisory, deployment, exposure, upgrade) | `test_s21_ecosystems::test_one_name_in_four_ecosystems`<br>`test_s10_plans::test_random_fleets_match_the_model`<br>`test_s06_bodies::test_advisory_round_trip` |
+| 142 | Ecosystems | A deployment's `packages` are in order of ecosystem name, then package name, each compared as a string (§3). | `test_s21_ecosystems::test_packages_are_in_order_of_ecosystem_then_name` |
+| 143 | Ecosystems | `GET /exposures` takes one more optional query parameter, `ecosystem`: only the exposures of packages in that ecosystem. | `test_s21_ecosystems::test_the_ecosystem_filter`<br>`test_s02_limits::test_full_volume` |
+| 144 | Ecosystems | Any other value is `422 validation_failed`. (query) | `test_s21_ecosystems::test_bad_ecosystem_filters` |
+| 145 | Versions | Each ecosystem has its own version text and its own order | `test_s21_ecosystems::test_a_version_is_read_in_its_ecosystem`<br>`test_s20_versions::test_the_grammar` |
+| 146 | Versions | text that is not a version of the package's ecosystem, or is longer than 64 characters, is `422 validation_failed` | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 147 | Versions | A range's bounds are in its advisory's ecosystem. | `test_s21_ecosystems::test_a_version_is_read_in_its_ecosystem`<br>`test_s20_versions::test_a_range_must_begin_before_it_ends` |
+| 148 | Versions | Two versions are **the same version** when neither is older than the other, even when they are written differently. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s21_ecosystems::test_each_record_keeps_its_own_text` |
+| 149 | Versions | Every rule that compares versions uses this order | `test_s20_versions::test_the_order_of_random_versions`<br>`test_s21_ecosystems::test_the_same_version_is_no_upgrade` |
+| 150 | Versions | every rule about a released version means the same version, not the same text | `test_s21_ecosystems::test_each_record_keeps_its_own_text`<br>`test_s22_yanks::test_a_yank_names_the_release_as_released` |
+| 151 | Versions | Records keep a version as the request that gave it wrote it: a release as released, ranges as published, a deployment's `packages` and an exposure's `version` as the latest scan wrote them | `test_s21_ecosystems::test_each_record_keeps_its_own_text`<br>`test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s10_plans::test_random_fleets_match_the_model` |
+| 152 | Versions | and an upgrade as the plan wrote it | `test_s24_slots::test_the_upgrade_names_the_release_as_released` |
+| 153 | Versions | a **number** is a non-negative integer written in decimal with at most 9 digits and no leading zero (`0` itself is allowed) | `test_s20_versions::test_the_grammar` |
+| 154 | Versions, plain | three numbers separated by dots, compared component by component | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_grammar` |
+| 155 | Versions, wren | `MAJOR.MINOR.PATCH`, optionally followed by `-` and a pre-release, optionally followed by `+` and build metadata | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 156 | Versions, wren | one or more identifiers separated by dots. An identifier is one or more of the characters `0-9`, `A-Z`, `a-z` and `-`. | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 157 | Versions, wren | A pre-release identifier made only of digits is numeric and must be a number. Any other identifier is alphanumeric. | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_the_order_of_chosen_versions` |
+| 158 | Versions, wren | 1. `MAJOR.MINOR.PATCH`, as in `plain`. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 159 | Versions, wren | 2. A version without a pre-release is newer than one with a pre-release. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 160 | Versions, wren | 3. Two pre-releases compare identifier by identifier from the left: two numeric identifiers as numbers, two alphanumeric identifiers as strings | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 161 | Versions, wren | 3. and a numeric identifier is newer than an alphanumeric one | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 162 | Versions, wren | 3. A pre-release whose identifiers are all equal to the first identifiers of a longer one is older than it. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 163 | Versions, wren | 4. Build metadata is ignored. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 164 | Versions, heron | An optional epoch and `!`, then a release, then at most one suffix | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 165 | Versions, heron | The release is one to five numbers separated by dots. | `test_s20_versions::test_the_grammar` |
+| 166 | Versions, heron | The suffix is one of `a`, `b` or `rc` followed by a number, or `.post` or `.dev` followed by a number. Nothing else may follow the release. | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 167 | Versions, heron | A version without one has epoch 0. 1. The epoch, as a number. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 168 | Versions, heron | 2. The release, component by component as numbers, the shorter one taken as followed by zeros. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 169 | Versions, heron | 3. `.dev` is older than `a`, which is older than `b`, then `rc`, then no suffix, then `.post`. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 170 | Versions, heron | 4. Two suffixes of the same kind, by their number. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 171 | Versions, crane | An optional epoch and `:`, then an upstream part, then optionally `-` and a revision. The upstream part starts with a digit. | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 172 | Versions, crane | A run of digits in either is at most 9 digits long and may have leading zeros. | `test_s20_versions::test_the_grammar`<br>`test_s20_versions::test_random_texts` |
+| 173 | Versions, crane | A version without one has epoch 0. A version without a revision has revision `0`. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 174 | Versions, crane | compare by the epoch, as a number, then the upstream parts, then the revisions | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 175 | Versions, crane | splitting each, from the left, into alternating runs ... Runs compare in turn, at the first pair that differs | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 176 | Versions, crane | Two digit runs compare as numbers; an empty run is 0. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 177 | Versions, crane | `~` is older than the end of a run, which is older than any letter; letters are older than `.`, which is older than `+`. Letters compare as strings. | `test_s20_versions::test_the_order_of_chosen_versions`<br>`test_s20_versions::test_the_order_of_random_versions` |
+| 178 | Plans | the upgrades of one `wren`, `heron` or `crane` package to the same version take one slot together, on however many deployments | `test_s24_slots::test_a_slot_is_shared_except_in_plain`<br>`test_s24_slots::test_two_versions_of_a_package_take_two_slots` |
+| 179 | Plans | Each upgrade of a `plain` package takes a slot of its own. | `test_s24_slots::test_a_slot_is_shared_except_in_plain`<br>`test_s10_plans::test_a_fleet_of_plain_packages_matches_the_model` |
+| 180 | Plans | 3. A plan's upgrades take at most `slots` slots, with at most one upgrade per deployment and package. | `test_s10_plans::test_random_fleets_match_the_model`<br>`test_s24_slots::test_a_slot_is_shared_except_in_plain` |
+| 181 | Plans | 4. A plan's upgrades take fewer than `slots` slots only when no further upgrade allowed by 3 would close an open exposure. | `test_s10_plans::test_random_fleets_match_the_model`<br>`test_s24_slots::test_a_slot_is_shared_except_in_plain` |
+| 182 | Plans | an upgrade of `heron libz` to `2.1` on `d4` takes a second, and one of `crane libz` to `2.0` a third | `test_s24_slots::test_the_same_name_in_two_ecosystems_takes_two_slots`<br>`test_s24_slots::test_two_versions_of_a_package_take_two_slots` |
+| 183 | Yanked releases | POST /yanks (feed) → 200 {"yank": {...}} | `test_s22_yanks::test_a_yank_names_the_release_as_released`<br>`test_s04_contract::test_writes_by_caller` |
+| 184 | Yanked releases | `ecosystem` is optional, as for a release | `test_s21_ecosystems::test_without_an_ecosystem_it_is_plain`<br>`test_s22_yanks::test_a_yank_names_the_release_as_released` |
+| 185 | Yanked releases | `version` names a released version, and the answer names that release as it was released | `test_s22_yanks::test_a_yank_names_the_release_as_released` |
+| 186 | Yanked releases | A version that has not been released is `409 unknown_release` | `test_s22_yanks::test_only_released_versions_can_be_yanked` |
+| 187 | Yanked releases | a release already yanked is `409 already_yanked` | `test_s22_yanks::test_a_yank_names_the_release_as_released`<br>`test_s12_retries::test_fifty_rivals_one_wins` |
+| 188 | Yanked releases | A yank takes an `Idempotency-Key` as in §12. | `test_s22_yanks::test_a_repeated_yank`<br>`test_s12_retries::test_key_lengths`<br>`test_s12_retries::test_fifty_copies_at_once`<br>`test_s13_state::test_a_kill_loses_nothing` |
+| 189 | Yanked releases | From the yank on, no plan upgrades to the yanked release | `test_s22_yanks::test_no_plan_upgrades_to_a_yanked_release`<br>`test_s10_plans::test_random_fleets_match_the_model`<br>`test_s13_state::test_yanks_and_freezes_still_hold` |
+| 190 | Yanked releases | A scan may still report a yanked release. | `test_s22_yanks::test_a_yank_leaves_the_rest_alone` |
+| 191 | Freezes | POST /freezes (team (own deployments), ops) → 201 {"freeze": {...}} | `test_s23_freezes::test_a_freeze_from_its_first_day_to_its_last`<br>`test_s23_freezes::test_who_may_freeze` |
+| 192 | Freezes | `from` is a day, at least `day`; `until` is a day, at least `from`. | `test_s23_freezes::test_bounds`<br>`test_s23_freezes::test_a_freeze_of_one_day_that_starts_today`<br>`test_s06_bodies::test_bad_fields` |
+| 193 | Freezes | An unknown deployment, or another team's to a team, is `404 not_found`. | `test_s23_freezes::test_who_may_freeze`<br>`test_s04_contract::test_first_failure_is_the_response` |
+| 194 | Freezes | A freeze takes an `Idempotency-Key` as in §12. | `test_s23_freezes::test_a_repeated_freeze`<br>`test_s12_retries::test_key_lengths`<br>`test_s13_state::test_a_kill_loses_nothing` |
+| 195 | Freezes | A deployment is frozen on every day from `from` to `until` of each of its freezes. | `test_s23_freezes::test_a_freeze_from_its_first_day_to_its_last`<br>`test_s23_freezes::test_freezes_add_up`<br>`test_s13_state::test_yanks_and_freezes_still_hold` |
+| 196 | Freezes | On a day it is frozen, a plan has no upgrade of it, whatever its windows | `test_s23_freezes::test_a_frozen_deployment_is_left_out_whatever_its_windows`<br>`test_s10_plans::test_random_fleets_match_the_model` |
+| 197 | Upgrades | `POST /_test/import` also accepts a document exported by the stage-1 service. | `test_s25_upgrade::test_everything_is_there_in_plain`<br>`test_s25_upgrade::test_a_fresh_stage_1_service`<br>`test_s25_upgrade::test_an_altered_stage_1_document` |
+| 198 | Upgrades | Every package in it is in `plain` | `test_s25_upgrade::test_everything_is_there_in_plain` |
+| 199 | Upgrades | and the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_rules_go_on_from_before`<br>`test_s25_upgrade::test_a_stage_1_quarter_ends_here` |
+| 200 | Upgrades | A response completed before the export is repeated exactly as it was. | `test_s25_upgrade::test_answers_from_before_are_repeated_byte_for_byte` |
+| 201 | Dashboard | `GET /dashboard` serves a page for the operations team and needs no token. | `test_s26_dashboard::test_the_page_needs_no_token` |
+| 202 | Dashboard | It is served by the service itself and loads nothing from any other host. | `test_s26_dashboard::test_the_page_source_names_no_other_host`<br>the `page` fixture: every request of every browser check |
+| 203 | Dashboard | `dashboard-token`: Text input for the ops token | `test_s26_dashboard::test_before_open` |
+| 204 | Dashboard | `dashboard-open`: Button. Reads the fleet with the token in `dashboard-token` and shows it | `test_s26_dashboard::test_the_whole_fleet`<br>`test_s26_dashboard::test_opening_again_keeps_nothing_stale`<br>`test_s26_dashboard::test_before_open` |
+| 205 | Dashboard | `dashboard-refresh`: Button. Reads the fleet again, keeping the token and the ecosystem filter | `test_s26_dashboard::test_refresh_reads_again_and_keeps_the_filter`<br>`test_s26_dashboard::test_refresh_keeps_the_token_that_was_opened` |
+| 206 | Dashboard | `dashboard-error`: Visible, with a message, when the token is not the ops token. | `test_s26_dashboard::test_a_token_that_is_not_the_ops_token`<br>`test_s26_dashboard::test_a_token_replaced_before_a_refresh`<br>`test_s26_dashboard::test_a_token_replaced_before_the_filter_changes` |
+| 207 | Dashboard | No part of the fleet is shown with it. | `test_s26_dashboard::test_a_token_that_is_not_the_ops_token`<br>`test_s26_dashboard::test_a_late_fleet_does_not_show_under_an_error` |
+| 208 | Dashboard | Absent or hidden otherwise | `test_s26_dashboard::test_before_open`<br>`test_s26_dashboard::test_a_late_refusal_does_not_hide_the_fleet`<br>`test_s26_dashboard::test_a_lost_connection_is_not_a_wrong_token` |
+| 209 | Dashboard | The five fields of `GET /summary`, each as a plain decimal integer | `test_s26_dashboard::test_the_whole_fleet`<br>`test_s26_dashboard::test_an_empty_fleet` |
+| 210 | Dashboard | `exposures-ecosystem`: `select` with five options, whose values are the empty string (every ecosystem) and the four ecosystems. | `test_s26_dashboard::test_the_ecosystem_select` |
+| 211 | Dashboard | Choosing one shows the matching exposures | `test_s26_dashboard::test_the_ecosystem_select`<br>`test_s26_dashboard::test_no_match`<br>`test_s26_dashboard::test_the_last_filter_wins` |
+| 212 | Dashboard | `exposures`: Container. Its children are the exposure rows: the first 50 exposures of `GET /exposures` in the chosen ecosystem, in that order | `test_s26_dashboard::test_the_first_fifty`<br>`test_s26_dashboard::test_awkward_ids_in_order` |
+| 213 | Dashboard | `exposure-{deployment_id}/{advisory_id}`: One exposure's row | `test_s26_dashboard::test_awkward_ids_in_order`<br>`test_s26_dashboard::test_the_whole_fleet` |
+| 214 | Dashboard | `-package`: The ecosystem and the package, as `heron libz` | `test_s26_dashboard::test_the_whole_fleet` |
+| 215 | Dashboard | `-version`: The exposure's `version` | `test_s26_dashboard::test_the_whole_fleet` |
+| 216 | Dashboard | `-due`: The exposure's `fix_by`, as a plain decimal integer | `test_s26_dashboard::test_the_whole_fleet` |
+| 217 | Dashboard | `-state`: `exploited` when the exposure is exploited, else `overdue` when it is overdue, else `open` | `test_s26_dashboard::test_the_whole_fleet` |
+| 218 | Dashboard | Before `dashboard-open` succeeds, no `summary-*` or `exposure-*` element is visible. | `test_s26_dashboard::test_before_open`<br>`test_s26_dashboard::test_a_token_that_is_not_the_ops_token` |
+| 219 | Starting policy | every package in its ecosystem, every version compared in that ecosystem's order, slots counted as in "Plans" | `test_s14_starting_policy::test_random_fleets`<br>`test_s14_starting_policy::test_the_oldest_in_the_ecosystems_order`<br>`test_quarters::test_default_quarter` |
+| 220 | Starting policy | no deployment frozen on the plan's day and no yanked release | `test_s14_starting_policy::test_yanked_and_frozen_in_the_policy`<br>`test_s14_starting_policy::test_random_fleets` |
+| 221 | Starting policy | the oldest that closes the exposure and leaves the plan's upgrades taking at most `slots` slots | `test_s14_starting_policy::test_a_newer_version_that_shares_a_slot`<br>`test_s14_starting_policy::test_random_fleets` |
+| 222 | Starting policy | an exposure that no such version closes is passed over, and the walk goes on to the end of the list | `test_s14_starting_policy::test_passed_over_when_no_version_fits`<br>`test_s14_starting_policy::test_free_riders_after_the_slots_are_full` |
+| 223 | Starting policy | The upgrade it adds names the release as it was released. | `test_s14_starting_policy::test_yanked_and_frozen_in_the_policy`<br>`test_s14_starting_policy::test_random_fleets` |
+
 ## Decisions where the text leaves room
 
-Made by the coordinator for stage 1.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D20 for stage 2.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -168,6 +267,15 @@ Made by the coordinator for stage 1.
 - D9. A record reaches the kernel with `write` before the response; `fsync` runs in the background. Check: `test_every_answered_write_survives_a_kill`.
 - D10. `/_test/` endpoints need no token and no key. Checks: `test_import_restores_everything`, every reset.
 - D11. §3 says "an integer 0 or more" with no upper limit. The service accepts every day up to its 64-bit range and answers 422 beyond it. A recorded gap against the literal text. Check: `test_days_past_the_64_bit_range`.
+- D12. wren's "a numeric identifier is newer than an alphanumeric one" and crane's "letters are older than `.`, which is older than `+`" are taken as written. Check: `test_the_order_of_chosen_versions`.
+- D13. The 9-digit limit of a crane digit run counts written digits, zeros included. wren build metadata is not a number: `+007` is valid, a pre-release `-007` is 422. Check: `test_the_grammar`.
+- D14. `"ecosystem": null`, `""` and other cases of the names are 422, in bodies and in the query. A package named once with `plain` and once without is listed twice. Checks: `test_bad_fields`, `test_bad_ecosystem_filters`.
+- D15. Releasing the same version written another way is `409 already_released`, also when it is yanked; scanning a yanked release is accepted. Checks: `test_each_record_keeps_its_own_text`, `test_a_yank_leaves_the_rest_alone`.
+- D16. `POST /freezes`: `from` below `day` or `until` below `from` is 422 at the body step; the 404 for the deployment comes after the key and `stale_time` checks. Feed and scanner get 403. Freezes may overlap. Checks: `test_bounds`, `test_first_failure_is_the_response`, `test_who_may_freeze`, `test_freezes_add_up`.
+- D17. `POST /yanks`: 403 for everyone but the feed; `unknown_release` before `already_yanked`. The answer's `version` is the text as released and its `day` the yank's day. Checks: `test_writes_by_caller`, `test_a_yank_names_the_release_as_released`.
+- D18. A freeze changes plans only. Check: `test_a_freeze_changes_plans_only`.
+- D19. After a stage 1 import new answers carry `"ecosystem": "plain"`; a retry of a request completed before the export returns the stage 1 bytes. Checks: `test_everything_is_there_in_plain`, `test_answers_from_before_are_repeated_byte_for_byte`.
+- D20. `dashboard-error` is only for a token that is not the ops token, also one that stops being it before a refresh; a network failure shows its own message elsewhere. The figures always cover the whole fleet. Checks: `test_a_token_replaced_before_a_refresh`, `test_a_lost_connection_is_not_a_wrong_token`, `test_the_ecosystem_select`.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings

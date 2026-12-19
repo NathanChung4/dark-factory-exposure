@@ -16,6 +16,7 @@ LIMIT = 1.0         # §2: per request
 LONG_LIMIT = 10.0   # §2: /_test/reset and /_test/import
 LONG_PATHS = ("/_test/reset", "/_test/import")
 IN_FLIGHT = 50      # §2
+SLOWEST = [0.0, ""]  # the slowest request held to LIMIT, and what it was
 REPORT = []         # lines printed after the run: what the whole quarters measured
 
 FEED, SCANNER, OPS = "tok-feed", "tok-scanner", "tok-ops"
@@ -55,6 +56,7 @@ class Service:
         began = time.perf_counter()
         answer = self.http.request(method, path, headers=head, content=content, params=params)
         took = time.perf_counter() - began
+        SLOWEST[:] = max(SLOWEST, [took, f"{method} {path}"]) if path not in LONG_PATHS else SLOWEST
         limit = LONG_LIMIT if path in LONG_PATHS else LIMIT
         assert took <= limit, f"{method} {path} took {took:.2f} s, the limit is {limit} s"
         if answer.status_code >= 400:
@@ -101,7 +103,8 @@ class Service:
                          {"day": day, "packages": packages(running)}, key)
 
     def change(self, deployment_id, day=0, key=None, **new):
-        return self.post(f"/deployments/{segment(deployment_id)}/changes", OPS, {"day": day, **new}, key)
+        return self.post(f"/deployments/{segment(deployment_id)}/changes", OPS,
+                         {"day": day, **new}, key)
 
     def plan(self, day=0, slots=1000, key=None):
         return self.post("/plans", OPS, {"day": day, "slots": slots}, key)

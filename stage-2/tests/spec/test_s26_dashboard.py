@@ -281,6 +281,7 @@ def test_refresh_keeps_the_token_that_was_opened(page, small):
     open_with(page, OPS)
     expect_rows(page, small.exposures())
     ok(small.scan("d2", {}, 60))
+    page.get_by_test_id("dashboard-token").fill("nobody")
     page.get_by_test_id("dashboard-refresh").click()
     expect_summary(page, small)
     expect_rows(page, small.exposures())
