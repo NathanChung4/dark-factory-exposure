@@ -128,8 +128,8 @@ func TestPlanningWorkIsBounded(t *testing.T) {
 				if priced > share+one {
 					t.Errorf("priced with %d checks, allowed %d", priced, share)
 				}
-				if pass := linearPass(in); finished > pass {
-					t.Errorf("finished with %d checks, one pass is %d", finished, pass)
+				if pass := linearPass(in); finished > pass+smallWork+one {
+					t.Errorf("finished with %d checks, one pass is %d and small sets may take %d", finished, pass, smallWork)
 				}
 				r2 := referee{in}
 				plan := b.upgrades()

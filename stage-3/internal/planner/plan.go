@@ -59,7 +59,9 @@ type board struct {
 	byPick      map[pick][]*offer // shared offers, by what they buy
 	running     map[version.Package][]*unit
 
-	failed map[attempt]bool // sets searched for in vain
+	failed map[attempt]bool   // sets searched for in vain
+	found  map[attempt][]step // the small set each attempt found, or nil
+	small  allowance          // the checks of rule 3 left for trying small sets
 
 	budget, ahead allowance // the work left for the searches
 	large         [][]pick  // sets of many upgrades found so far
@@ -93,6 +95,8 @@ func newBoard(in *Input) *board {
 		byPick:      map[pick][]*offer{},
 		running:     map[version.Package][]*unit{},
 		failed:      map[attempt]bool{},
+		found:       map[attempt][]step{},
+		small:       allowance{smallWork},
 		ahead:       allowance{aheadWork},
 		pricing:     allowance{priceWork},
 	}
@@ -459,25 +463,34 @@ func (b *board) fits(u *unit, set []step) bool {
 	return set != nil && cost <= b.ledger.left()
 }
 
+// open is an exposure of a deployment that the plan has left open.
+type open struct {
+	u      *unit
+	at     int
+	weight float64
+}
+
+// attempt is what a look for a closing set depends on: the list of packages, the
+// one to close, the moves so far and the slots that could be joined.
+func (b *board) attempt(o open) attempt {
+	return attempt{o.u.a.shape, o.at, o.u.a.describe(), b.ledger.bearing(o.u.joined, len(o.u.a.to))}
+}
+
 // complete sees to rule 4: while some set of upgrades of one deployment that the
 // slots left allow would close an exposure, make it, the weightiest exposure
-// first. It reports whether it made any.
+// first, and every small set before any that takes a search. It reports whether
+// it made any.
 func (b *board) complete() bool {
-	type want struct {
-		u      *unit
-		at     int
-		weight float64
-	}
-	var wants []want
+	var wants []open
 	for _, u := range b.units {
 		for at, m := range u.members {
 			if m == nil || !u.a.shape.vars[at].exposed() || u.a.to[at] >= 0 {
 				continue
 			}
-			wants = append(wants, want{u, at, m.weight()})
+			wants = append(wants, open{u, at, m.weight()})
 		}
 	}
-	slices.SortStableFunc(wants, func(a, b want) int { return cmp.Compare(b.weight, a.weight) })
+	slices.SortStableFunc(wants, func(a, b open) int { return cmp.Compare(b.weight, a.weight) })
 
 	made := false
 	for _, w := range wants {
@@ -485,9 +498,23 @@ func (b *board) complete() bool {
 		if u.a.to[w.at] >= 0 {
 			continue
 		}
-		// What a search finds depends on the deployment only through the
-		// moves it has and the slots it could join.
-		key := attempt{u.a.shape, w.at, u.a.describe(), b.ledger.bearing(u.joined, len(u.a.to))}
+		key := b.attempt(w)
+		set, looked := b.found[key]
+		if !looked && b.small.left > 0 {
+			set = b.few(u, w.at)
+			b.found[key] = set
+		}
+		if b.fits(u, set) && u.a.takes(set) {
+			b.make(u, set)
+			made = true
+		}
+	}
+	for _, w := range wants {
+		u := w.u
+		if u.a.to[w.at] >= 0 {
+			continue
+		}
+		key := b.attempt(w)
 		if b.failed[key] {
 			continue
 		}
@@ -496,14 +523,19 @@ func (b *board) complete() bool {
 			b.failed[key] = true
 			continue
 		}
-		base := len(u.a.moved)
-		for _, s := range set {
-			u.a.set(s.at, s.to)
-		}
-		b.settle([]*unit{u}, []int{base})
+		b.make(u, set)
 		made = true
 	}
 	return made
+}
+
+// make adds the set to the unit's moves.
+func (b *board) make(u *unit, set []step) {
+	base := len(u.a.moved)
+	for _, s := range set {
+		u.a.set(s.at, s.to)
+	}
+	b.settle([]*unit{u}, []int{base})
 }
 
 func (b *board) upgrades() []Upgrade {
