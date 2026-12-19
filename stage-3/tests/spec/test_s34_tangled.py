@@ -1,5 +1,5 @@
 """§2 and Plans: plans in time, and with the rules kept, when releases require each other closely.
-What is asked of the hardest fleets is D33 and D35, and of the starting policy D34.
+What is asked of the hardest fleets is D33, D35 and D36, and of the starting policy D34.
 
 300 deployments run 30 packages each, 100 packages have 30 releases each, there are 600
 advisories, and every release requires others of its block of 30, up to the ten allowed. One
@@ -19,7 +19,7 @@ from versions import CRANE, HERON, PLAIN, WREN
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
 AIM = 0.6       # seconds for a plan at full volume (D33)
-READ = 0.1      # seconds for a read while a plan is worked out (S3-4a)
+READ = 0.3      # seconds for a read while a plan is worked out (D36)
 
 
 def near(n, under, over):
@@ -354,14 +354,14 @@ def plan_among_reads(svc, day, slots):
 
 
 def judge_times(svc, what, slowest, day, slots):
-    """The two limits for a plan, and the one for reads during it, as set for S3-4."""
+    """The two limits for a plan, and the one for reads during it, as D33 and D36 set them."""
     loaded, during, alone = plan_among_reads(svc, day, slots)
     REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads in flight {loaded:.3f} s,"
                   f" the slowest read {during:.3f} s, without a plan {alone:.3f} s")
     assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
     assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
     # fifty threads of this client add a delay of their own, which `alone` shows
-    assert during <= READ + 2 * alone, f"a read waited {during:.2f} s for a plan"
+    assert during <= READ + alone, f"a read waited {during:.2f} s for a plan"
 
 
 @pytest.mark.parametrize("seed", range(2))
