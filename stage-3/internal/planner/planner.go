@@ -6,9 +6,17 @@ import "exposure/internal/version"
 
 // Release is a released version of a package.
 type Release struct {
-	Version version.Version
-	Day     int64
-	Yanked  bool // no plan may move to it
+	Version  version.Version
+	Day      int64
+	Yanked   bool          // no plan may move to it
+	Requires []Requirement // of other packages, each named once
+}
+
+// Requirement is what a release asks of another package of its ecosystem: that
+// a deployment running the release runs Package at a version inside Range.
+type Requirement struct {
+	Package version.Package
+	Range   version.Range
 }
 
 // Advisory is a published advisory.
