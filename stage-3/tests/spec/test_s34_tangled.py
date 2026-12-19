@@ -192,7 +192,8 @@ def test_the_same_question_gets_the_same_plan(svc, seed):
     ("same", 100, 4, 32), ("different", 30, 3, 11), ("different", 30, 5, 16),
     ("different", 40, 4, 16), ("different", 50, 4, 19), ("different", 60, 4, 22),
     ("different", 100, 4, 32), ("different", 100, 8, 53)])
-def test_a_planted_set_of_thirty(svc, others, releases, most, width, seed):
+@pytest.mark.parametrize("runs", ["oldest", "mixed"])
+def test_a_planted_set_of_thirty(svc, runs, others, releases, most, width, seed):
     """One deployment of 30 packages and one exposure. Requirements are random, but a set that
     moves all 30 and keeps rule 3 is there by construction, so with slots to spare rule 4 wants
     the exposure closed. The widths leave few other sets: the hardest ones to find. Either all
@@ -200,13 +201,14 @@ def test_a_planted_set_of_thirty(svc, others, releases, most, width, seed):
     nearly every pair. Above HARD releases a missed set is a known departure (D33); a slow plan
     or a broken rule 3 never is."""
     rng = random.Random(f"{releases} {most} {width} {seed}")
+    oldest = 4 if runs == "mixed" else 1        # the first release outside the advisory
     body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
             "deployments": [deployment("d1", "t1", 3)],
             "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
     ok(svc.reset(body), 204)
     model = Model(body)
     names = [(PLAIN, f"p{i}") for i in range(BLOCK)]
-    planted = [rng.randrange(1, releases) for _ in names]
+    planted = [rng.randrange(oldest, releases) for _ in names]
     calls = []
     for i, name in enumerate(names):
         rest = [j for j in range(BLOCK) if j != i]
@@ -224,10 +226,10 @@ def test_a_planted_set_of_thirty(svc, others, releases, most, width, seed):
                 name, f"1.{n}.0", 0, requires=wants))
     for answer in together(calls, width=8):
         ok(answer, 201)
-    sent = advisory("A1", names[0], [(None, "1.1.0")], 90, 0, 0)
+    sent = advisory("A1", names[0], [(None, f"1.{oldest}.0")], 90, 0, 0)
     ok(svc.post("/advisories", FEED, sent), 201)
     model.publish(sent)
-    running = {name: "1.0.0" for name in names}
+    running = {name: f"1.{rng.randrange(oldest)}.0" for name in names}
     ok(svc.scan("d1", running, 0))
     model.scan("d1", running, 0)
     moves = {name: f"1.{n}.0" for name, n in zip(names, planted)}
@@ -236,9 +238,17 @@ def test_a_planted_set_of_thirty(svc, others, releases, most, width, seed):
     model.check_plan(plan, 0, 1000, sets=False)
     closed = "p0" in {up["package"] for up in plan["upgrades"]}
     missed = f"{len(plan['upgrades'])} upgrades, and a set of 30 would close the exposure"
-    REPORT.append(f"planted, {others} others, {releases} releases, {most} requirements, "
+    REPORT.append(f"planted, runs {runs}, {others} others, {releases} releases, {most} requirements, "
                   f"width {width}, {seed}: {took:.3f} s, {'closed' if closed else missed}")
     assert closed or releases > HARD[others], f"{missed} ({took:.2f} s)"
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
     if not closed:
         pytest.xfail(f"D33: {missed}")
+
+
+@pytest.mark.parametrize("runs, seed", [("mixed", 24), ("oldest", 28), ("oldest", 39),
+                                        ("oldest", 82)])
+def test_the_hardest_planted_sets(svc, runs, seed):
+    """Fleets on which a search that stops early was seen to miss the set. One deployment, 30
+    releases: a size where D33 allows no miss."""
+    test_a_planted_set_of_thirty(svc, runs, "different", 30, 3, 11, seed)
