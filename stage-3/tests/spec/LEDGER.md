@@ -275,7 +275,7 @@ Chromium. The run ends with its slowest request.
 | 242 | Top-level | the list is empty when no top-level package reaches it | `test_s31_via::test_shapes`<br>`test_s31_via::test_random_requirements` |
 | 243 | Plans (3) | After a deployment's upgrades in a plan are carried out together, every requirement of an upgraded package holds | `test_s32_sets::test_an_upgrade_whose_own_requirement_fails`<br>`test_s32_sets::test_random_fleets` |
 | 244 | Plans (3) | and so does every requirement on an upgraded package | `test_s32_sets::test_an_upgrade_that_breaks_a_requirement`<br>`test_s32_sets::test_requirements_already_broken`<br>`test_s32_sets::test_random_fleets` |
-| 245 | Plans (3) | 4. A plan's upgrades take fewer than `slots` slots only when no set of upgrades of one deployment, which rule 3 allows to be added to the plan together, would close an open exposure. | `test_s32_sets::test_random_fleets`<br>`test_s32_sets::test_every_number_of_slots`<br>`test_s32_sets::test_long_chains`<br>`test_s32_sets::test_a_set_around_a_ring`<br>`test_s32_sets::test_a_set_joins_slots_already_in_the_plan`<br>`test_s32_sets::test_the_models_search_finds_the_smallest_sets`<br>`test_s34_tangled::test_dense_requirements` |
+| 245 | Plans (3) | 4. A plan's upgrades take fewer than `slots` slots only when no set of upgrades of one deployment, which rule 3 allows to be added to the plan together, would close an open exposure. | `test_s32_sets::test_random_fleets`<br>`test_s32_sets::test_every_number_of_slots`<br>`test_s32_sets::test_long_chains`<br>`test_s32_sets::test_a_set_around_a_ring`<br>`test_s32_sets::test_a_set_joins_slots_already_in_the_plan`<br>`test_s32_sets::test_the_models_search_finds_the_smallest_sets`<br>`test_s34_tangled::test_dense_requirements`<br>`test_s34_tangled::test_a_planted_set_of_thirty` |
 | 246 | Plans (3) | A deployment's upgrades on one day are carried out at the same time. | `test_s32_sets::test_a_set_around_a_ring`<br>`test_s32_sets::test_the_example_of_the_text` |
 | 247 | Plans (3) | moving both clients to `2.0.0` and `libz` to `1.1.0` together closes the exposure, so rule 4 requires a plan that takes fewer than three slots to close it | `test_s32_sets::test_the_example_of_the_text` |
 | 248 | Plans (3) | Moving to the also released `libz 2.0.0` would break the worker's requirement. | `test_s32_sets::test_the_example_of_the_text` |
@@ -314,7 +314,7 @@ Chromium. The run ends with its slowest request.
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D31 for stage 3.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D32 for stage 3.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -347,9 +347,9 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D
 - D29. Weights as of a day use the criticality at the end of that day. Teams may use `as_of` on what they may read now. Checks: `test_changes_show_from_their_day_on`, `test_a_team_reads_its_own_past`.
 - D30. A set in rule 4 counts slots as a plan does: an upgrade that joins a slot already in the plan is free. Packages already upgraded stay as planned, and the set must satisfy rule 3 together with them. Checks: `test_a_set_joins_slots_already_in_the_plan`, `test_random_fleets`.
 - D31. The starting policy may add any of several equally small sets. Checks accept each one: `starting_policy.check`. `test_the_policys_loss_with_the_other_smallest_sets` compares a quarter's loss with another choice.
+- D32. "When a walk adds an upgrade, walk the list again": the walk goes on to the end of the list, and the next one starts again from the top. The stage 2 text, which still applies, says "the walk goes on to the end of the list". Checks: `test_s14_starting_policy`.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
 
-- "When a walk adds an upgrade, walk the list again": the walk goes on to the end of the list first, then starts again. The other reading starts again at once. The checks follow the first, which is the literal one: a walk is a walk of the list.
 - §9 does not say what an unknown or repeated query parameter does. Not checked.

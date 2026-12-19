@@ -150,3 +150,47 @@ def test_the_policy_takes_the_fewest_of_dense_requirements(starting, seed):
         model.day = day
         starting_policy.check(model, plan)
     svc.close()
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("releases, most, width", [(30, 3, 11), (30, 5, 16), (50, 4, 19),
+                                                   (60, 4, 22), (100, 4, 32), (100, 8, 53)])
+def test_a_planted_set_of_thirty(svc, releases, most, width, seed):
+    """One deployment of 30 packages and one exposure. Requirements are random, but a set that
+    moves all 30 and keeps rule 3 is there by construction, so with slots to spare rule 4 wants
+    the exposure closed. The widths leave few other sets: the hardest ones to find."""
+    rng = random.Random(f"{releases} {most} {width} {seed}")
+    body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
+            "deployments": [deployment("d1", "t1", 3)],
+            "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
+    ok(svc.reset(body), 204)
+    model = Model(body)
+    names = [(PLAIN, f"p{i}") for i in range(BLOCK)]
+    planted = [rng.randrange(1, releases) for _ in names]
+    calls = []
+    for i, name in enumerate(names):
+        for n in range(releases):
+            wants = []
+            for j in rng.sample([j for j in range(BLOCK) if j != i], most):
+                if n == planted[i]:             # a range that the planted set meets
+                    low = rng.randint(max(0, planted[j] - width + 1), planted[j])
+                else:
+                    low = rng.randint(0, releases - 1)
+                wants.append((f"p{j}", f"1.{low}.0", f"1.{low + width}.0"))
+            model.release(name, f"1.{n}.0", 0, wants)
+            calls.append(lambda name=name, n=n, wants=wants: svc.release(
+                name, f"1.{n}.0", 0, requires=wants))
+    for answer in together(calls, width=8):
+        ok(answer, 201)
+    sent = advisory("A1", names[0], [(None, "1.1.0")], 90, 0, 0)
+    ok(svc.post("/advisories", FEED, sent), 201)
+    model.publish(sent)
+    running = {name: "1.0.0" for name in names}
+    ok(svc.scan("d1", running, 0))
+    model.scan("d1", running, 0)
+    moves = {name: f"1.{n}.0" for name, n in zip(names, planted)}
+    assert not model.broken("d1", moves)        # the set is a set
+    plan = ok(svc.plan(0, 1000), 201)["plan"]
+    model.check_plan(plan, 0, 1000, sets=False)
+    assert "p0" in {up["package"] for up in plan["upgrades"]}, (
+        f"{len(plan['upgrades'])} upgrades, and a set of 30 would close the exposure")
