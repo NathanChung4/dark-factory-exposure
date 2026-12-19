@@ -358,6 +358,21 @@ func TestTheSmallestSetIsTheSmallest(t *testing.T) {
 	t.Logf("sets by size: %v", sizes)
 }
 
+// A plan must not turn on the order a map happens to be read in.
+func TestTheSameInputGetsTheSamePlan(t *testing.T) {
+	for _, in := range []Input{
+		linked(version.Wren, 30, 3, 2, 3), linked(version.Plain, 30, 3, 2, 3),
+		fullVolume(version.Heron, 30),
+	} {
+		want := Plan(in)
+		for range 10 {
+			if got := Plan(in); !slices.Equal(got, want) {
+				t.Fatalf("plans differ: %d and %d upgrades", len(want), len(got))
+			}
+		}
+	}
+}
+
 // chained is a deployment whose packages each require the next one up to the
 // release they are at, so that closing the last moves them all.
 func chained(length int, slots int64) Input {

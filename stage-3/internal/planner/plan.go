@@ -73,7 +73,8 @@ type board struct {
 	ledger      *ledger
 	units       []*unit // by deployment
 	offers      offerHeap
-	known       map[string]*offer
+	known       map[string]bool   // offers made, by name
+	proposed    []*offer          // those of propose, in order: map order is random
 	byPick      map[pick][]*offer // shared offers, by what they buy
 	running     map[version.Package][]*unit
 
@@ -95,14 +96,14 @@ func newBoard(in *Input) *board {
 		pendingDays: pendingDays(catalog),
 		catalog:     catalog,
 		ledger:      newLedger(in.Slots),
-		known:       map[string]*offer{},
+		known:       map[string]bool{},
 		byPick:      map[pick][]*offer{},
 		running:     map[version.Package][]*unit{},
 		failed:      map[attempt]bool{},
 	}
 	b.seat(in, newShapes(catalog))
 	b.propose()
-	for _, o := range b.known {
+	for _, o := range b.proposed {
 		b.value(o)
 	}
 	heap.Init(&b.offers)
@@ -243,11 +244,12 @@ func (b *board) picks(s *shape, set []step) []pick {
 func (b *board) offer(u *unit, picks []pick) {
 	shared := picks[0].pkg.Ecosystem != version.Plain
 	name := offerName(u, picks)
-	if _, ok := b.known[name]; ok {
+	if b.known[name] {
 		return
 	}
 	o := &offer{picks: picks, at: -1}
-	b.known[name] = o
+	b.known[name] = true
+	b.proposed = append(b.proposed, o)
 	if !shared {
 		b.reach(o, u)
 		return
