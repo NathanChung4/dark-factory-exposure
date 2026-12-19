@@ -1,9 +1,11 @@
 # Stage 1 requirements ledger
 
-127 requirements of the stage 1 specification, §1 to §14, each with the sentence it comes
-from. 123 have a check here; the others say why not. Section `1.3` is rule 3 of §1.
+133 requirements of the stage 1 specification, §1 to §14, each with the sentence it comes
+from. 131 have a check here; the others say why not. Section `1.3` is rule 3 of §1.
 
 Run everything against a container built from a commit: `stage-1/tests/spec/run.sh [commit]`.
+The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out and
+takes under a minute. The quarters print their scores after the run.
 Or against a service that is already up, with `CONTAINER` naming the container the restart
 checks may kill:
 
@@ -42,7 +44,7 @@ independent model of exposures, weights and the rules of a plan.
 | 23 | 2 | Disk: kept across a restart of the container | `test_s13_state::test_a_kill_loses_nothing` |
 | 24 | 2 | State survives a restart of the container, including one that gives the process no chance to shut down | `test_s13_state::test_a_kill_loses_nothing`<br>`test_s13_state::test_a_reset_and_an_import_survive_a_kill`<br>`test_s02_limits::test_restart_at_full_volume` |
 | 25 | 2 | every response the service has sent stays true after it | `test_s13_state::test_every_answered_write_survives_a_kill` |
-| 26 | 3 | Every request that changes state carries `day`, an integer 0 or more. | `test_s06_bodies::test_bad_fields` |
+| 26 | 3 | Every request that changes state carries `day`, an integer 0 or more. | `test_s06_bodies::test_bad_fields`<br>`test_s06_bodies::test_large_days_are_exact`<br>`test_s06_bodies::test_days_past_the_64_bit_range` (D11) |
 | 27 | 3 | takes the day from the request and never from its own clock | `test_s06_bodies::test_each_accepted_request_raises_the_day` |
 | 28 | 3 | A request whose `day` is lower than the highest `day` the service has accepted is refused with `409 stale_time`, changing nothing. | `test_s06_bodies::test_days_never_go_back`<br>`test_s04_contract::test_first_failure_is_the_response` |
 | 29 | 3 | The highest accepted `day` rises only with a `200` or `201` response. | `test_s06_bodies::test_each_accepted_request_raises_the_day`<br>`test_s06_bodies::test_already_released`<br>`test_s06_bodies::test_unknown_release`<br>`test_s06_bodies::test_bad_fields` |
@@ -129,12 +131,12 @@ independent model of exposures, weights and the rules of a plan.
 | 110 | 11 | `GET /summary` (ops) returns the fleet as of the highest accepted `day` | `test_s10_plans::test_random_fleets_match_the_model`<br>`test_s09_exposures::test_summary_of_an_empty_fleet` |
 | 111 | 11 | `exploited_open` counts open exposures whose `exploited` is true. | `test_s09_exposures::test_exploited` |
 | 112 | 11 | `risk` is the sum of the weights of the open exposures on that day. | `test_s10_plans::test_random_fleets_match_the_model`<br>`test_s09_exposures::test_a_change_moves_the_weight_not_the_fix_by` |
-| 113 | 11 | A quarter's **loss** is the sum, over its days, of the weights of the exposures that hold once that day's plan has been carried out. | not checkable over HTTP: measured by the quarter player (S1-7) |
+| 113 | 11 | A quarter's **loss** is the sum, over its days, of the weights of the exposures that hold once that day's plan has been carried out. | `test_quarters::test_default_quarter`<br>`test_quarters::test_largest_quarter` (the simulator adds it up; the service never reports it) |
 | 114 | 12 | require an `Idempotency-Key` header of 1 to 200 characters; a missing or invalid one is `422 validation_failed` | `test_s12_retries::test_key_lengths`<br>`test_s12_retries::test_key_of_one_character` |
 | 115 | 12 | Keys are scoped to the caller, not to its token: a caller keeps its keys when it gets a new token. | `test_s12_retries::test_keys_belong_to_the_caller`<br>`test_s12_retries::test_keys_survive_a_new_token` |
 | 116 | 12 | Repeating a request with the same key and the same body returns the first response again, status and body | `test_s12_retries::test_a_repeat_returns_the_first_response`<br>`test_s12_retries::test_a_repeated_flag_and_advisory_show_the_first_answer` |
 | 117 | 12 | and changes nothing: no second release, advisory, scan, change or plan | `test_s12_retries::test_a_repeat_returns_the_first_response`<br>`test_s12_retries::test_a_repeated_scan_does_not_undo_a_later_one`<br>`test_s12_retries::test_fifty_copies_at_once` |
-| 118 | 12 | That includes a first response that was a refusal. | `test_s12_retries::test_refusals_are_repeated_after_the_cause_is_gone` |
+| 118 | 12 | That includes a first response that was a refusal. | `test_s12_retries::test_refusals_are_repeated_after_the_cause_is_gone`<br>`test_s13_state::test_a_kill_loses_nothing` and `test_import_restores_everything` (after a kill and an import, cause gone) |
 | 119 | 12 | The same key with a different body or on a different path is `409 idempotency_key_reuse`. | `test_s12_retries::test_reuse_of_a_key` |
 | 120 | 12 | A repeat is recognised before the `stale_time` check, so a retry of an earlier request still returns its response. | `test_s12_retries::test_a_repeat_returns_the_first_response`<br>`test_s12_retries::test_reuse_of_a_key` |
 | 121 | 12 | A repeat is recognised after a restart of the container (§2). | `test_s13_state::test_a_kill_loses_nothing`<br>`test_s13_state::test_every_answered_write_survives_a_kill` |
@@ -143,7 +145,13 @@ independent model of exposures, weights and the rules of a plan.
 | 124 | 13 | A successful import returns `204`. | `test_s13_state::test_import_restores_everything` |
 | 125 | 13 | After an import, the service behaves as the exporting one would have. | `test_s13_state::test_an_imported_service_plans_as_the_exporter_would`<br>`test_s13_state::test_a_reset_and_an_import_survive_a_kill`<br>`test_s13_state::test_import_restores_everything` |
 | 126 | 13 | An import of a document the service did not produce is `422 validation_failed` and changes nothing. | `test_s13_state::test_a_document_the_service_did_not_produce` |
-| 127 | 14 | It is a starting point, not a requirement. | not checkable over HTTP: the plan's quality is measured by the quarter player (S1-7); its rules are §1 rows 3 and 4 |
+| 127 | 14 | The following policy satisfies this document. | `test_quarters::test_default_quarter` (played with the starting policy, every rule checked) |
+| 128 | 14 | list each open exposure on a deployment whose windows include the plan's day and which some released version newer than the one the deployment runs would close | `test_s14_starting_policy::test_random_fleets`<br>`test_s14_starting_policy::test_an_exposure_nothing_closes_takes_no_slot` |
+| 129 | 14 | Rank them by weight on that day, highest first | `test_s14_starting_policy::test_weights_are_those_of_the_plans_day`<br>`test_s14_starting_policy::test_random_fleets` |
+| 130 | 14 | on a tie, the lower `deployment_id`, then the lower `advisory_id` | `test_s14_starting_policy::test_ties_go_to_the_lower_deployment_then_the_lower_advisory`<br>`test_s14_starting_policy::test_random_fleets` |
+| 131 | 14 | if the plan has no upgrade yet for that deployment and package, add one to the oldest released version newer than the one the deployment runs that lies outside every range of that advisory | `test_s14_starting_policy::test_the_heaviest_exposure_chooses_the_version`<br>`test_s14_starting_policy::test_random_fleets` |
+| 132 | 14 | Stop when the plan has `slots` upgrades or the list ends. | `test_s14_starting_policy::test_random_fleets` |
+| 133 | 14 | A service that plans better than this policy ends the same quarter with a lower one. | `test_quarters::test_default_quarter`<br>`test_quarters::test_largest_quarter` |
 
 ## Decisions where the text leaves room
 
@@ -159,8 +167,9 @@ Made by the coordinator for stage 1.
 - D8. The export carries a digest and still imports after a client parses and re-serialises it; anything altered, truncated or foreign is 422 and changes nothing. Checks: `test_import_restores_everything`, `test_a_document_the_service_did_not_produce`.
 - D9. A record reaches the kernel with `write` before the response; `fsync` runs in the background. Check: `test_every_answered_write_survives_a_kill`.
 - D10. `/_test/` endpoints need no token and no key. Checks: `test_import_restores_everything`, every reset.
+- D11. §3 says "an integer 0 or more" with no upper limit. The service accepts every day up to its 64-bit range and answers 422 beyond it. A recorded gap against the literal text. Check: `test_days_past_the_64_bit_range`.
+- §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
 
-- §3 gives `day` no upper end. The checks go to 2^53 + 1; nothing here tests days beyond 64 bits.
 - §9 does not say what an unknown or repeated query parameter does. Not checked.

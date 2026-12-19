@@ -229,3 +229,11 @@ def test_large_days_are_exact(svc):
     ok(svc.scan("d1", {"libz": "1.0.0"}, day))
     assert svc.exposures()[0]["opened_day"] == day
     assert svc.exposures()[0]["fix_by"] == day + 7
+
+
+def test_days_past_the_64_bit_range(svc):      # D11
+    for day in (2 ** 63, 2 ** 64, 10 ** 30):
+        refused(svc.release("libz", "1.0.0", day), 422, "validation_failed")
+    assert svc.summary()["day"] == 0
+    ok(svc.release("libz", "1.0.0", 2 ** 62), 201)
+    assert svc.summary()["day"] == 2 ** 62

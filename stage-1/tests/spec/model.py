@@ -1,6 +1,7 @@
 """An independent model of §1, §8, §9 and §11, and the rules a plan must keep."""
 from __future__ import annotations
 
+import functools
 import random
 
 from support import advisory, deployment, fleet, packages
@@ -8,6 +9,7 @@ from support import advisory, deployment, fleet, packages
 FIX_DAYS = ((90, 7), (70, 30), (40, 90), (0, 180))
 
 
+@functools.lru_cache(maxsize=None)
 def number(version):
     return tuple(int(part) for part in version.split("."))
 
@@ -139,9 +141,10 @@ def random_version(rng):
     return f"{rng.randint(0, 2)}.{rng.choice([0, 1, 2, 9, 10, 11])}.{rng.randint(0, 12)}"
 
 
-def play(svc, seed, days=40, count=12, names=6, slots=(0, 1, 2, 3, 5, 1000)):
+def play(svc, seed, days=40, count=12, names=6, slots=(0, 1, 2, 3, 5, 1000), judge=None):
     """Random days sent to the service and to the model; yields (model, day) after each day's
-    feed and scans, then asks for that day's plan, checks it and carries most of it out."""
+    feed and scans, then asks for that day's plan, checks it and carries most of it out.
+    `judge(model, plan)` may check more of a plan."""
     rng = random.Random(seed)
     body = random_body(rng, count)
     assert svc.reset(body).status_code == 204
@@ -189,6 +192,8 @@ def play(svc, seed, days=40, count=12, names=6, slots=(0, 1, 2, 3, 5, 1000)):
         model.day = day
         plan = answer.json()["plan"]
         model.check_plan(plan, day, n)
+        if judge:
+            judge(model, plan)
         moved = {}
         for up in plan["upgrades"]:
             if rng.random() < 0.85:

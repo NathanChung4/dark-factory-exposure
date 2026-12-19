@@ -16,6 +16,7 @@ LIMIT = 1.0         # §2: per request
 LONG_LIMIT = 10.0   # §2: /_test/reset and /_test/import
 LONG_PATHS = ("/_test/reset", "/_test/import")
 IN_FLIGHT = 50      # §2
+REPORT = []         # lines printed after the run: what the whole quarters measured
 
 FEED, SCANNER, OPS = "tok-feed", "tok-scanner", "tok-ops"
 
@@ -27,8 +28,8 @@ def team_token(team_id):
 class Service:
     """Sends requests and checks what §2 and §4 say of every answer: time and error shape."""
 
-    def __init__(self):
-        self.http = httpx.Client(base_url=BASE_URL, timeout=15, limits=httpx.Limits(
+    def __init__(self, base_url=BASE_URL):
+        self.http = httpx.Client(base_url=base_url, timeout=15, limits=httpx.Limits(
             max_connections=IN_FLIGHT, max_keepalive_connections=IN_FLIGHT))
 
     def close(self):
@@ -106,8 +107,13 @@ class Service:
         found = []
         while True:
             page = ok(self.get("/exposures", token, limit=limit, **params))
-            assert len(page["exposures"]) <= limit
-            found += page["exposures"]
+            rows = page["exposures"]
+            assert len(rows) <= limit
+            if rows and "after" in params:
+                first = (rows[0]["deployment_id"], rows[0]["advisory_id"])
+                assert first > tuple(params["after"].split("/")), (
+                    f"the page after {params['after']} starts at {first}: it does not move on")
+            found += rows
             if not page["has_more"]:
                 return found
             assert len(page["exposures"]) == limit, "has_more on a page that is not full"
@@ -184,12 +190,12 @@ def together(calls):
         return [f.result() for f in [pool.submit(c) for c in calls]]
 
 
-def wait_healthy(limit=60):
+def wait_healthy(limit=60, base_url=BASE_URL):
     """§2: 60 s from start to the first healthy response."""
     deadline = time.monotonic() + limit
     while time.monotonic() < deadline:
         try:
-            if httpx.get(f"{BASE_URL}/health", timeout=2).status_code == 200:
+            if httpx.get(f"{base_url}/health", timeout=2).status_code == 200:
                 return
         except httpx.HTTPError:
             pass
@@ -197,10 +203,16 @@ def wait_healthy(limit=60):
     raise AssertionError(f"no healthy response {limit} s after the start")
 
 
-def docker(*args):
-    assert CONTAINER, "this check kills the container: set CONTAINER to its name"
-    done = subprocess.run(["docker", *args, CONTAINER], capture_output=True, text=True, check=False)
+def docker_run(*args):
+    done = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
     assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def docker(*args):
+    """A docker command on the container under test."""
+    assert CONTAINER, "this check needs the container: set CONTAINER to its name"
+    return docker_run(*args, CONTAINER)
 
 
 def kill_and_start():

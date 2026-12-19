@@ -6,8 +6,8 @@ import threading
 import pytest
 
 from model import play
-from support import (FEED, OPS, SCANNER, Service, fleet, kill_and_start, like, ok, refused,
-                     team_token, together)
+from support import (FEED, OPS, SCANNER, Service, advisory, fleet, kill_and_start, like, ok,
+                     refused, team_token, together)
 
 IDS = [f"d{n}" for n in range(12)]
 
@@ -26,9 +26,20 @@ def history(svc):
         "plan": ("/plans", OPS, {"day": day + 1, "slots": 3}),
         "refused": ("/releases", "feed-2", {"package": "kept", "version": "1.0.0", "day": day + 1}),
         "stale": ("/plans", OPS, {"day": 0, "slots": 3}),
+        # These two would succeed if sent afresh: their causes are removed below.
+        "unknown": ("/deployments/d2/scans", SCANNER,
+                    {"day": day + 1, "packages": [{"package": "late", "version": "1.0.0"}]}),
+        "path": ("/advisories/LATE/exploited", "feed-2", {"day": day + 1}),
     }
     first = {name: svc.post(path, token, body, key=f"key-{name}")
              for name, (path, token, body) in kept.items()}
+    refused(first["unknown"], 409, "unknown_release")
+    refused(first["path"], 404, "not_found")
+    refused(svc.post("/plans", OPS, {"day": day + 2, "slots": -1}, key="key-body"), 422,
+            "validation_failed")
+    ok(svc.post("/releases", "feed-2", {"package": "late", "version": "1.0.0", "day": day + 1}),
+       201)
+    ok(svc.post("/advisories", "feed-2", advisory("LATE", "nowhere", day=day + 1)), 201)
     return {"model": model, "day": day + 1, "kept": kept, "first": first,
             "before": svc.snapshot(IDS, sorted(model.advisories)),
             "team": svc.exposures("team-2")}
@@ -43,6 +54,7 @@ def still_true(svc, history):
         assert (again.status_code, again.json()) == (first.status_code, first.json()), name
         refused(svc.post(path, token, {**body, "day": day + 5}, key=f"key-{name}"), 409,
                 "idempotency_key_reuse")
+    refused(svc.plan(day + 1, 1, key="key-body"), 409, "idempotency_key_reuse")      # D1
     assert svc.snapshot(IDS, sorted(model.advisories)) == history["before"]
     for old in (FEED, team_token("t1")):                    # old tokens stay unknown and taken
         refused(svc.get("/exposures", old), 401, "unauthenticated")
