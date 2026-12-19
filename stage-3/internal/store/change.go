@@ -50,6 +50,11 @@ func (c TokenChange) caller() Caller {
 
 // apply carries out a change the request's checks have already allowed.
 func (s *State) apply(c Change) {
+	if c.Day > s.Day {
+		// The day is over and nothing can change it, and summing it up now, as
+		// things stand, costs far less than rebuilding it later.
+		s.past.summaries.Store(s.Day, s.Summary(nil))
+	}
 	s.Day = c.Day
 	switch {
 	case c.Token != nil:

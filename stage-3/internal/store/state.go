@@ -29,19 +29,12 @@ type deployment struct {
 	team        string
 	criticality int64
 	windows     []int64
-	installed   *install // as last scanned; nil before the first scan
+	installed   *install                            // as last scanned; nil before the first scan
+	running     map[version.Package]version.Version // the same, to look up
 	lastScan    *int64
 	exposures   []exposure // open ones, by advisory id
 	freezes     []freeze
 	history     history
-}
-
-// packages returns what the deployment runs, which callers must not change.
-func (d *deployment) packages() map[version.Package]version.Version {
-	if d.installed == nil {
-		return nil
-	}
-	return d.installed.packages
 }
 
 type freeze struct {

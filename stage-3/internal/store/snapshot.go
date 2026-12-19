@@ -359,6 +359,7 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 		}
 		if d.LastScanDay != nil {
 			restored.installed = s.installs.intern(d.Packages)
+			restored.running = restored.installed.packages()
 		}
 		if withPast {
 			h, err := s.unpackHistory(d.History)

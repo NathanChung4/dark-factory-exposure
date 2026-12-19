@@ -99,7 +99,7 @@ func (s *State) at(d *deployment, asOf *int64) standing {
 	then.installed, then.lastScan = scan.list, &scan.day
 	for _, o := range h.openings {
 		a := s.advisories[o.Advisory]
-		if a.doc.PublishedDay > day || !a.affects(then.installed.packages) {
+		if a.doc.PublishedDay > day || !a.covers(then.installed.version(a.pkg)) {
 			continue
 		}
 		// It was open then, since the latest day it had opened by then.

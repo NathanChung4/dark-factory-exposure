@@ -58,10 +58,9 @@ func (a *advisory) open(day int64) exposure {
 	return exposure{Advisory: a.doc.ID, Opened: day, FixBy: day + fixDays(a.doc.Severity)}
 }
 
-// affects reports whether a deployment running these packages is exposed to the
-// advisory.
-func (a *advisory) affects(packages map[version.Package]version.Version) bool {
-	v, runs := packages[a.pkg]
+// covers reports whether running its package at v, if it runs at all, is an
+// exposure to the advisory.
+func (a *advisory) covers(v version.Version, runs bool) bool {
 	return runs && version.Inside(v, a.ranges)
 }
 
@@ -76,7 +75,8 @@ func (s *State) publish(doc Advisory) {
 	s.advisories[doc.ID] = a
 	s.byPackage[a.pkg] = append(s.byPackage[a.pkg], a)
 	for _, d := range s.deployments {
-		if a.affects(d.packages()) {
+		v, runs := d.running[a.pkg]
+		if a.covers(v, runs) {
 			i, _ := findExposure(d.exposures, doc.ID)
 			d.exposures = slices.Insert(d.exposures, i, a.open(s.Day))
 			d.history.opened(doc.ID, s.Day)
@@ -89,14 +89,15 @@ func (s *State) publish(doc Advisory) {
 func (s *State) scan(scan Scan) {
 	d := s.deployments[scan.DeploymentID]
 	d.installed = s.installs.intern(scan.Packages)
+	d.running = d.installed.packages()
 	day := s.Day
 	d.lastScan = &day
 	d.history.scanned(day, d.installed)
 
 	var next []exposure
-	for id := range d.packages() {
+	for id, v := range d.running {
 		for _, a := range s.byPackage[id] {
-			if !a.affects(d.packages()) {
+			if !a.covers(v, true) {
 				continue
 			}
 			if i, open := findExposure(d.exposures, a.doc.ID); open {

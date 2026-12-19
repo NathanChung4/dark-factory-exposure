@@ -71,7 +71,8 @@ func (a *advisory) exploitedBy(day int64) bool {
 
 func (s *State) exposureView(deploymentID string, then standing, e exposure, day int64) Exposure {
 	a := s.advisories[e.Advisory]
-	via := s.viaOf(then.installed)[a.pkg]
+	version, _ := then.installed.version(a.pkg)
+	via := s.via(then.installed, a.pkg)
 	if via == nil {
 		via = []string{}
 	}
@@ -80,7 +81,7 @@ func (s *State) exposureView(deploymentID string, then standing, e exposure, day
 		AdvisoryID:   e.Advisory,
 		Ecosystem:    a.doc.Ecosystem,
 		Package:      a.doc.Package,
-		Version:      then.installed.packages[a.pkg].String(),
+		Version:      version.String(),
 		OpenedDay:    e.Opened,
 		FixBy:        e.FixBy,
 		Exploited:    a.exploitedBy(day),
@@ -137,14 +138,11 @@ func (s *State) Deployment(id string, asOf *int64) (Deployment, bool) {
 }
 
 func (d *deployment) document(then standing) Deployment {
-	var running []Package
+	running := []Package{}
 	if then.installed != nil {
-		for _, id := range sortedPackages(then.installed.packages) {
-			running = append(running, Package{string(id.Ecosystem), id.Name, then.installed.packages[id].String()})
+		for _, c := range then.installed.parts {
+			running = append(running, Package{string(c.pkg.Ecosystem), c.pkg.Name, c.version.String()})
 		}
-	}
-	if running == nil {
-		running = []Package{}
 	}
 	return Deployment{
 		DeploymentID: d.id,

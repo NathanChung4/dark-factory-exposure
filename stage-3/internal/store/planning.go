@@ -51,7 +51,7 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 			Criticality: d.criticality,
 			Windows:     d.windows,
 			Freezes:     freezes,
-			Packages:    d.packages(),
+			Packages:    d.running,
 		})
 		for _, e := range d.exposures {
 			in.Exposures = append(in.Exposures, planner.Exposure{

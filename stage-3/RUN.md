@@ -1,9 +1,9 @@
-# Exposure, stage 2
+# Exposure, stage 3
 
 Build and start, from this folder:
 
 ```sh
-docker build -t exposure-stage-2 . && docker run -d --name exposure-stage-2 -e PORT=8080 -p 8080:8080 exposure-stage-2
+docker build -t exposure-stage-3 . && docker run -d --name exposure-stage-3 -e PORT=8080 -p 8080:8080 exposure-stage-3
 ```
 
 Check it: `curl http://localhost:8080/health` answers `200` once the service is ready.
@@ -25,26 +25,30 @@ State lives in the container's `/data`, so it survives a restart of the
 container, even after a kill:
 
 ```sh
-docker kill exposure-stage-2     # or: docker stop exposure-stage-2
-docker start exposure-stage-2
+docker kill exposure-stage-3     # or: docker stop exposure-stage-3
+docker start exposure-stage-3
 ```
 
 Removing the container removes the data with it. To start empty, remove it and run
 it again, or call `POST /_test/reset`:
 
 ```sh
-docker rm -f exposure-stage-2
+docker rm -f exposure-stage-3
 ```
 
-## Taking over from stage 1
+## Taking over from an earlier stage
 
-A stage 1 service's state moves over with its export. Every package in it is `plain`,
-and the quarter goes on where it stopped:
+A stage 1 or stage 2 service's state moves over with its export, and the quarter goes on
+where it stopped. Releases made before require nothing, and every stage 1 package is
+`plain`:
 
 ```sh
-curl -o state.json http://<stage-1 host>/_test/export
+curl -o state.json http://<old service>/_test/export
 curl --data-binary @state.json http://localhost:8080/_test/import
 ```
+
+An export of an earlier stage says nothing about the days before it, so `as_of` can ask
+about that service's last day and later, not earlier.
 
 ## Tests
 
