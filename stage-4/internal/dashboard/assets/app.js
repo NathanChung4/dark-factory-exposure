@@ -122,8 +122,7 @@ function countSentence(shown, more, ecosystem) {
 function row(exposure, today) {
   const name = `exposure-${exposure.deployment_id}/${exposure.advisory_id}`;
   const state = exposure.exploited ? "exploited" : exposure.overdue ? "overdue" : "open";
-  const late = today - exposure.fix_by;
-  const due = late > 0 ? `${days(late)} late` : late === 0 ? "today" : `in ${days(-late)}`;
+  const accepted = exposure.accepted_until;
 
   const tr = document.createElement("tr");
   tr.dataset.testid = name;
@@ -138,10 +137,23 @@ function row(exposure, today) {
       text(broughtIn(exposure), `${name}-via`, "via"),
     ),
     cell("version", text(exposure.version, `${name}-version`)),
-    cell("due", text(String(exposure.fix_by), `${name}-due`), text(due, null, late > 0 ? "when late" : "when")),
+    cell("due", text(String(exposure.fix_by), `${name}-due`), ...distance(exposure, today)),
     cell("state", text(state, `${name}-state`, `badge ${state}`)),
   );
+  if (accepted !== null) {
+    tr.querySelector(".state").append(text(`accepted until day ${accepted}`, `${name}-accepted`, "accepted"));
+  }
   return tr;
+}
+
+// distance says how far the fix-by day is from today. An accepted exposure past
+// its day is not late, so it gets nothing.
+function distance({ fix_by: fixBy, accepted_until: accepted }, today) {
+  const late = today - fixBy;
+  if (late > 0) {
+    return accepted === null ? [text(`${days(late)} late`, null, "when late")] : [];
+  }
+  return [text(late === 0 ? "today" : `in ${days(-late)}`, null, "when")];
 }
 
 // broughtIn says which top-level packages bring the exposure's package in. A
