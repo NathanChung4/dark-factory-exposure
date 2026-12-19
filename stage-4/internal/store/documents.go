@@ -113,6 +113,23 @@ type Exposure struct {
 	Overdue      bool   `json:"overdue"`
 	// Via names the top-level packages that bring the exposure's package in.
 	Via []string `json:"via"`
+	// AcceptedUntil is the last day of the acceptances covering the day read.
+	AcceptedUntil *int64 `json:"accepted_until"`
+}
+
+// Acceptance takes the risk of a deployment's exposure to an advisory on the
+// days from From to Until, both included.
+type Acceptance struct {
+	DeploymentID string `json:"deployment_id"`
+	AdvisoryID   string `json:"advisory_id"`
+	From         int64  `json:"from"`
+	Until        int64  `json:"until"`
+}
+
+// Attempt is an upgrade that a plan of Day asked for.
+type Attempt struct {
+	Day int64 `json:"day"`
+	Upgrade
 }
 
 // Summary describes the fleet at the end of a day.

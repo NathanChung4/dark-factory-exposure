@@ -80,17 +80,19 @@ func (s *State) exposureView(deploymentID string, then standing, e exposure, day
 	if via == nil {
 		via = []string{}
 	}
+	accepted := s.AcceptedUntil(deploymentID, e.Advisory, day, s.Day)
 	return Exposure{
-		DeploymentID: deploymentID,
-		AdvisoryID:   e.Advisory,
-		Ecosystem:    a.doc.Ecosystem,
-		Package:      a.doc.Package,
-		Version:      version.String(),
-		OpenedDay:    e.Opened,
-		FixBy:        e.FixBy,
-		Exploited:    a.exploitedBy(day),
-		Overdue:      day > e.FixBy,
-		Via:          via,
+		DeploymentID:  deploymentID,
+		AdvisoryID:    e.Advisory,
+		Ecosystem:     a.doc.Ecosystem,
+		Package:       a.doc.Package,
+		Version:       version.String(),
+		OpenedDay:     e.Opened,
+		FixBy:         e.FixBy,
+		Exploited:     a.exploitedBy(day),
+		Overdue:       accepted == nil && day > e.FixBy,
+		Via:           via,
+		AcceptedUntil: accepted,
 	}
 }
 
@@ -112,6 +114,7 @@ func (s *State) summarize(asOf *int64) Summary {
 	day := s.day(asOf)
 	sum := Summary{Day: day}
 	var criticality int64 // of the deployment being counted
+	var deployment string // and its id
 	count := func(a *advisory, e exposure) {
 		weight := criticality * a.doc.Severity
 		sum.OpenExposures++
@@ -119,7 +122,10 @@ func (s *State) summarize(asOf *int64) Summary {
 			sum.ExploitedOpen++
 			weight *= exploitedFactor
 		}
-		if day > e.FixBy {
+		switch {
+		case s.AcceptedUntil(deployment, a.doc.ID, day, s.Day) != nil:
+			weight = 0 // accepted: still open, and no risk
+		case day > e.FixBy:
 			sum.Overdue++
 			weight *= overdueFactor
 		}
@@ -128,6 +134,7 @@ func (s *State) summarize(asOf *int64) Summary {
 	past := s.isPast(asOf)
 	running := map[version.Package]version.Version{} // refilled for each past deployment
 	for _, d := range s.deployments {
+		deployment = d.id
 		if !past {
 			criticality = d.criticality
 			for _, e := range d.exposures {

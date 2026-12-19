@@ -35,9 +35,20 @@ func load(t *testing.T, stage string) (document string, answers recording) {
 	return string(exported), answers
 }
 
+// asBefore removes what stage 4 adds to an exposure, which for a document of an
+// earlier stage has nothing to say.
+func asBefore(t *testing.T, exposure map[string]any) {
+	t.Helper()
+	if until := exposure["accepted_until"]; until != nil {
+		t.Errorf("accepted_until %v in %v", until, exposure)
+	}
+	delete(exposure, "accepted_until")
+}
+
 // plain parses an answer and removes each "ecosystem": "plain" from it, and
-// each "via", which is all that later stages add to what stage 1 said. Stage 1
-// releases require nothing, so every package is its own top level.
+// each "via" and "accepted_until", which is all that later stages add to what
+// stage 1 said. Stage 1 releases require nothing, so every package is its own
+// top level.
 func plain(t *testing.T, text string) any {
 	t.Helper()
 	var value any
@@ -58,6 +69,7 @@ func plain(t *testing.T, text string) any {
 						t.Errorf("via %v for a package nothing requires: %s", via, text)
 					}
 					delete(v, "via")
+					asBefore(t, v)
 				}
 			}
 			for _, member := range v {
@@ -147,8 +159,8 @@ func TestAlteredStage1DocumentIsRefused(t *testing.T) {
 	}
 }
 
-// withoutVia parses an answer and removes each "via", which is all that stage 3
-// adds to an answer stage 2 gave.
+// withoutVia parses an answer and removes each "via" and "accepted_until",
+// which is all that later stages add to an answer stage 2 gave.
 func withoutVia(t *testing.T, text string) any {
 	t.Helper()
 	var value any
@@ -159,6 +171,7 @@ func withoutVia(t *testing.T, text string) any {
 		exposures, _ := answer["exposures"].([]any)
 		for _, e := range exposures {
 			delete(e.(map[string]any), "via")
+			asBefore(t, e.(map[string]any))
 		}
 	}
 	return value

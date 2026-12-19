@@ -31,7 +31,7 @@ func (s *Server) plans() endpoint {
 						Version:      u.Version.String(),
 					})
 				}
-				tx.Apply(store.Change{Day: day, Planned: true})
+				tx.Apply(store.Change{Day: day, Planned: true, Upgrades: plan.Upgrades})
 				return map[string]store.Plan{"plan": plan}, nil
 			}}, c.problem
 		},

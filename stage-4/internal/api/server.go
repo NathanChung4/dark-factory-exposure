@@ -57,6 +57,7 @@ func (s *Server) routes() []route {
 		{"POST", "/plans", s.post(s.plans())},
 		{"POST", "/yanks", s.post(s.yanks())},
 		{"POST", "/freezes", s.post(s.freezes())},
+		{"POST", "/acceptances", s.post(s.acceptances())},
 	}
 }
 

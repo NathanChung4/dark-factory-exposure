@@ -18,6 +18,8 @@ type State struct {
 	advisories    map[string]*advisory
 	byPackage     map[version.Package][]*advisory
 	planned       map[int64]bool // days that have their plan
+	attempts      []Attempt      // the upgrades of recent plans, oldest first
+	acceptances   acceptances
 
 	since    int64 // the first day the past can be read for
 	installs installs

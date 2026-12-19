@@ -13,6 +13,25 @@ func (s *State) Planned(day int64) bool {
 	return s.planned[day]
 }
 
+// attemptDays is how long the upgrades of a plan are remembered.
+const attemptDays = 28
+
+// plan records that the day has its plan, and what the plan asked for.
+func (s *State) plan(day int64, upgrades []Upgrade) {
+	s.planned[day] = true
+	// A new slice: a plan input may still be reading the old one.
+	var kept []Attempt
+	for _, a := range s.attempts {
+		if a.Day >= day-attemptDays {
+			kept = append(kept, a)
+		}
+	}
+	for _, u := range upgrades {
+		kept = append(kept, Attempt{day, u})
+	}
+	s.attempts = kept
+}
+
 // PlanInput gathers what a plan for the day is decided from. Lists are in a
 // fixed order, so that equal states give equal plans.
 func (s *State) PlanInput(day, slots int64) planner.Input {
@@ -48,18 +67,29 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 		}
 		in.Deployments = append(in.Deployments, planner.Deployment{
 			ID:          id,
+			Team:        d.team,
 			Criticality: d.criticality,
 			Windows:     d.windows,
 			Freezes:     freezes,
 			Packages:    d.running,
+			LastScan:    d.lastScan,
 		})
 		for _, e := range d.exposures {
 			in.Exposures = append(in.Exposures, planner.Exposure{
-				DeploymentID: id,
-				AdvisoryID:   e.Advisory,
-				Package:      s.advisories[e.Advisory].pkg,
-				OpenedDay:    e.Opened,
-				FixBy:        e.FixBy,
+				DeploymentID:  id,
+				AdvisoryID:    e.Advisory,
+				Package:       s.advisories[e.Advisory].pkg,
+				OpenedDay:     e.Opened,
+				FixBy:         e.FixBy,
+				AcceptedUntil: s.AcceptedUntil(id, e.Advisory, day, day),
+			})
+		}
+	}
+	for _, a := range s.attempts {
+		if a.Day >= day-attemptDays {
+			pkg := packageID(a.Ecosystem, a.Package)
+			in.Attempts = append(in.Attempts, planner.Attempt{
+				Day: a.Day, DeploymentID: a.DeploymentID, Package: pkg, Version: mustParse(pkg.Ecosystem, a.Version),
 			})
 		}
 	}

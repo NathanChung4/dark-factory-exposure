@@ -55,6 +55,9 @@ type snapshot struct {
 	// for, and the package lists the histories name, packed.
 	Since int64    `json:"since,omitempty"`
 	Lists []string `json:"lists,omitempty"`
+
+	Acceptances []Acceptance `json:"acceptances,omitempty"`
+	Attempts    []Attempt    `json:"attempts,omitempty"`
 }
 
 type deploymentSnapshot struct {
@@ -252,6 +255,8 @@ func (s *State) snapshot() snapshot {
 		PlannedDays:  slices.Sorted(maps.Keys(s.planned)),
 		Since:        s.since,
 		Lists:        s.installs.log.current()(),
+		Acceptances:  s.acceptances.all,
+		Attempts:     s.attempts,
 	}
 	for caller, token := range s.tokens.current {
 		if caller.Role == Team {
@@ -382,6 +387,10 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 		s.deployments[restored.id] = restored
 		s.deploymentIDs = append(s.deploymentIDs, restored.id)
 	}
+	for _, a := range shot.Acceptances {
+		s.acceptances.add(a)
+	}
+	s.attempts = shot.Attempts
 	for _, day := range shot.PlannedDays {
 		s.planned[day] = true
 	}

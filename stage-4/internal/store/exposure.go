@@ -112,6 +112,16 @@ func (s *State) scan(scan Scan) {
 	d.exposures = next
 }
 
+// Exposed reports whether the deployment has an open exposure to the advisory.
+func (s *State) Exposed(deploymentID, advisoryID string) bool {
+	d, ok := s.deployments[deploymentID]
+	if !ok {
+		return false
+	}
+	_, open := findExposure(d.exposures, advisoryID)
+	return open
+}
+
 // Advisory returns a published advisory.
 func (s *State) Advisory(id string) (Advisory, bool) {
 	a, ok := s.advisories[id]

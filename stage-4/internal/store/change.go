@@ -11,9 +11,12 @@ type Change struct {
 	Exploited string     `json:"exploited,omitempty"` // advisory flagged on Day
 	Scan      *Scan      `json:"scan,omitempty"`
 	Amendment *Amendment `json:"amendment,omitempty"`
-	Planned   bool       `json:"planned,omitempty"` // Day has its plan
+	Planned   bool       `json:"planned,omitempty"`  // Day has its plan
+	Upgrades  []Upgrade  `json:"upgrades,omitempty"` // and these are its upgrades
 	Yank      *Release   `json:"yank,omitempty"`
 	Freeze    *Freeze    `json:"freeze,omitempty"`
+
+	Acceptance *Acceptance `json:"acceptance,omitempty"`
 }
 
 // Scan reports everything a deployment runs.
@@ -71,9 +74,11 @@ func (s *State) apply(c Change) {
 	case c.Amendment != nil:
 		s.amend(*c.Amendment)
 	case c.Planned:
-		s.planned[c.Day] = true
+		s.plan(c.Day, c.Upgrades)
 	case c.Yank != nil:
 		s.yank(*c.Yank)
+	case c.Acceptance != nil:
+		s.acceptances.add(*c.Acceptance)
 	case c.Freeze != nil:
 		d := s.deployments[c.Freeze.DeploymentID]
 		d.freezes = append(d.freezes, freeze{c.Freeze.From, c.Freeze.Until})
