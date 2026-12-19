@@ -4,7 +4,14 @@ import (
 	"net/http"
 
 	"exposure/internal/store"
+	"exposure/internal/version"
 )
+
+// release names a version of a package.
+type release struct {
+	name    string
+	version version.Version
+}
 
 func (s *Server) releases() endpoint {
 	return endpoint{

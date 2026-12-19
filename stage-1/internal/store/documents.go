@@ -31,3 +31,36 @@ type Release struct {
 	Version string `json:"version"`
 	Day     int64  `json:"day"`
 }
+
+// Range is a half-open range of versions; a nil end is unbounded.
+type Range struct {
+	Introduced *string `json:"introduced"`
+	Fixed      *string `json:"fixed"`
+}
+
+// Advisory is a published advisory.
+type Advisory struct {
+	ID           string  `json:"advisory_id"`
+	Package      string  `json:"package"`
+	Ranges       []Range `json:"ranges"`
+	Severity     int64   `json:"severity"`
+	Likelihood   int64   `json:"likelihood"`
+	PublishedDay int64   `json:"published_day"`
+	ExploitedDay *int64  `json:"exploited_day"`
+}
+
+// Package is a package at the version a deployment runs.
+type Package struct {
+	Package string `json:"package"`
+	Version string `json:"version"`
+}
+
+// Deployment is a deployment with what its latest scan reported.
+type Deployment struct {
+	DeploymentID string    `json:"deployment_id"`
+	TeamID       string    `json:"team_id"`
+	Criticality  int64     `json:"criticality"`
+	Windows      []int64   `json:"windows"`
+	Packages     []Package `json:"packages"`
+	LastScanDay  *int64    `json:"last_scan_day"`
+}

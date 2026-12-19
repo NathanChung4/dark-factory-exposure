@@ -121,3 +121,12 @@ func bearer(header string) (string, bool) {
 	scheme, token, ok := strings.Cut(header, " ")
 	return token, ok && strings.EqualFold(scheme, "Bearer") && token != ""
 }
+
+// bound reads an end of a range: a version, or null for unbounded.
+func (o object) bound(name string) *version.Version {
+	if o.value(name) == nil {
+		return nil
+	}
+	v := o.version(name)
+	return &v
+}
