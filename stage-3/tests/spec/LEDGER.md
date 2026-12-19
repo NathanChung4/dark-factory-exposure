@@ -314,7 +314,7 @@ Chromium. The run ends with its slowest request.
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D32 for stage 3.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D34 for stage 3.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -348,6 +348,8 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D
 - D30. A set in rule 4 counts slots as a plan does: an upgrade that joins a slot already in the plan is free. Packages already upgraded stay as planned, and the set must satisfy rule 3 together with them. Checks: `test_a_set_joins_slots_already_in_the_plan`, `test_random_fleets`.
 - D31. The starting policy may add any of several equally small sets. Checks accept each one: `starting_policy.check`. `test_the_policys_loss_with_the_other_smallest_sets` compares a quarter's loss with another choice.
 - D32. "When a walk adds an upgrade, walk the list again": the walk goes on to the end of the list, and the next one starts again from the top. The stage 2 text, which still applies, says "the walk goes on to the end of the list". Checks: `test_s14_starting_policy`.
+- D33. "Rule 4 has no exception, so any bound we keep is a departure, and we report it as one." (1) No set missed at up to 60 releases per package with 30 packages. (2) At 100 releases per package the search goes as far as the time allows; a missed set is a known departure, shown as `xfailed`. (3) At most 600 ms per plan on full-volume fleets, ten requirements per release included, and under 1 s on every planted case; other requests under 1 s meanwhile. (4) The same question gets the same plan. A slow plan is judged by the rules first. Checks: `test_a_planted_set_of_thirty`, `test_plans_with_many_requirements`, `test_plans_at_full_volume`, `test_the_same_question_gets_the_same_plan`.
+- D34. The starting policy is "a starting point, not a requirement" (§14). On dense fleets a set larger than the smallest, or a plan over 1 s, is a known departure shown as `xfailed`; rules 3 and 4 still hold there. In whole quarters its every plan must use a smallest set. Checks: `test_the_policy_takes_the_fewest_of_dense_requirements`, `test_plans_with_many_requirements`, `test_quarters`.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings

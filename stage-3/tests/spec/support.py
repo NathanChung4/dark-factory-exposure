@@ -111,6 +111,16 @@ class Service:
     def plan(self, day=0, slots=1000, key=None):
         return self.post("/plans", OPS, {"day": day, "slots": slots}, key)
 
+    def timed_plan(self, day, slots):
+        """(plan, seconds), however long it takes: the rules of a slow plan are judged too, and
+        its time after them."""
+        began = time.perf_counter()
+        answer = self.http.post("/plans", json={"day": day, "slots": slots}, timeout=90, headers={
+            "Authorization": f"Bearer {OPS}", "Idempotency-Key": uuid.uuid4().hex})
+        took = time.perf_counter() - began
+        SLOWEST[:] = max(SLOWEST, [took, "POST /plans"])
+        return ok(answer, 201)["plan"], took
+
     def new_token(self, token, day=0, key=None, **who):
         return self.post("/tokens", OPS, {**who, "token": token, "day": day}, key)
 

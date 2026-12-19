@@ -16,6 +16,7 @@ TEAMS = [f"t{n}" for n in range(20)]
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 NAMES = [(ECOSYSTEMS[n % 4], f"lib{n}") for n in range(100)]
 BROKEN = []     # what plans broke rules 3 and 4
+PLANS = []      # how long each plan took
 SCANS = {}      # what some of the scans reported: {(deployment, day): running}
 
 
@@ -99,7 +100,8 @@ def full():
         frozen = DEPLOYMENTS[day]
         ok(svc.freeze(frozen, day, day + 6, day), 201)
         model.freeze(frozen, day, day + 6, day)
-        plan = ok(svc.plan(day, 1000), 201)["plan"]
+        plan, took = svc.timed_plan(day, 1000)
+        PLANS.append(took)
         model.day = day
         if day % 30 == 0:
             try:
@@ -144,8 +146,10 @@ def test_full_volume(full):
 
 
 def test_plans_at_full_volume(full):
-    """Rules 3 and 4 on seven of the 180 plans."""
+    """Rules 3 and 4 on seven of the 180 plans, and the time of them all (D33)."""
     assert full and not BROKEN, BROKEN[0][:600]
+    REPORT.append(f"54,000 scans: slowest of 180 plans {max(PLANS):.3f} s")
+    assert max(PLANS) <= 0.6, f"a plan took {max(PLANS):.2f} s, D33 allows 0.6 s"
 
 
 def test_fifty_in_flight_at_full_volume(full):
