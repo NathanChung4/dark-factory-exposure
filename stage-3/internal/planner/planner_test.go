@@ -366,7 +366,7 @@ func TestCoverMatchesTheRanges(t *testing.T) {
 	for seed := range uint64(300) {
 		r := rand.New(rand.NewPCG(seed, 2))
 		in := fleet(r, 0, 1+r.IntN(3), 1+r.IntN(12), r.IntN(90))
-		for name, p := range newCatalog(&in) {
+		for name, p := range catalogOf(&in) {
 			for i, release := range p.releases {
 				for n, a := range p.advisories {
 					if p.cover[i].has(n) != version.Inside(release.Version, a.Ranges) {

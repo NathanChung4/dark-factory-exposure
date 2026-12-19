@@ -2,6 +2,7 @@ package planner
 
 import (
 	"encoding/binary"
+	"math"
 	"slices"
 	"strings"
 
@@ -13,6 +14,8 @@ import (
 type shape struct {
 	vars  []variable // by package
 	local map[version.Package]int
+	among []int32 // per required package, one more than its variable, or 0
+	still []int   // no moves, built on demand
 
 	builder *shapes
 	net     *network // built when a set is first searched for
@@ -25,13 +28,13 @@ type variable struct {
 	state   *packageState // nil when the package has no release
 	running version.Version
 	at      int      // the release it runs, -1 if it runs none of them
-	targets [][]int  // per release, the variable each of its needs is on, or -1
+	id      int      // the package's number among those required, -1 for none
 	move    *move    // nil with state
 	needs   []need   // of the release it runs
 	users   []user   // what the releases the others run ask of it
 	alone   bitset   // releases it may move to with no other moving, built on demand
 	single  int      // the release to prefer when it moves alone, -1 for none, unset before asked
-	sets    [][]step // those that do what moving alone does not, found on demand
+	sets    [][]step // those that do what moving alone does not, as searched for
 
 	closing  []step // the set among them that closes an exposure
 	hopeless bool   // none was found, and none is looked for again
@@ -46,14 +49,15 @@ const unset = -2
 
 // shapes builds each distinct list of running packages once.
 type shapes struct {
-	catalog map[version.Package]*packageState
-	byList  map[string]*shape
-	links   map[packages][]bitset
-	kept    map[staying]bitset
+	catalog  map[version.Package]*packageState
+	required map[version.Package]int
+	byList   map[string]*shape
+	links    map[packages][]bitset
+	kept     map[staying]bitset
 }
 
-func newShapes(catalog map[version.Package]*packageState) *shapes {
-	return &shapes{catalog: catalog, byList: map[string]*shape{}, links: map[packages][]bitset{}, kept: map[staying]bitset{}}
+func newShapes(catalog map[version.Package]*packageState, required map[version.Package]int) *shapes {
+	return &shapes{catalog: catalog, required: required, byList: map[string]*shape{}, links: map[packages][]bitset{}, kept: map[staying]bitset{}}
 }
 
 func (s *shapes) of(running map[version.Package]version.Version) *shape {
@@ -68,9 +72,13 @@ func (s *shapes) of(running map[version.Package]version.Version) *shape {
 	if found, ok := s.byList[list.String()]; ok {
 		return found
 	}
-	made := &shape{vars: make([]variable, len(names)), local: make(map[version.Package]int, len(names)), builder: s}
+	made := &shape{vars: make([]variable, len(names)), local: make(map[version.Package]int, len(names)), builder: s,
+		among: make([]int32, len(s.required))}
 	for i, pkg := range names {
-		v := variable{pkg: pkg, state: s.catalog[pkg], running: running[pkg], at: -1, single: unset}
+		v := variable{pkg: pkg, state: s.catalog[pkg], running: running[pkg], at: -1, single: unset, id: -1}
+		if id, named := s.required[pkg]; named {
+			v.id, made.among[id] = id, int32(i+1)
+		}
 		if v.state != nil {
 			v.move = v.state.from(v.running)
 			if at := v.move.next - 1; at >= 0 && v.state.releases[at].Version.Compare(v.running) == 0 {
@@ -82,7 +90,7 @@ func (s *shapes) of(running map[version.Package]version.Version) *shape {
 	}
 	for i, v := range made.vars {
 		for _, n := range v.needs {
-			if on, ok := made.local[n.pkg]; ok {
+			if on := made.on(&n); on >= 0 {
 				made.vars[on].users = append(made.vars[on].users, user{i, n})
 			}
 		}
@@ -109,26 +117,9 @@ func (s *shape) join() {
 	}
 }
 
-// targetsOf returns the variable each need of the release is on, or -1.
-func (s *shape) targetsOf(i, release int) []int {
-	v := &s.vars[i]
-	if v.targets == nil {
-		v.targets = make([][]int, len(v.state.releases))
-	}
-	needs := v.state.needs[release]
-	if v.targets[release] == nil && len(needs) > 0 {
-		targets := make([]int, len(needs))
-		for k, n := range needs {
-			if j, run := s.local[n.pkg]; run {
-				targets[k] = j
-			} else {
-				targets[k] = -1
-			}
-		}
-		v.targets[release] = targets
-	}
-	return v.targets[release]
-}
+// on returns the variable a requirement is on, or -1 when the deployment does not
+// run the required package.
+func (s *shape) on(n *need) int { return int(s.among[n.id]) - 1 }
 
 // step is one upgrade of a set: a variable and the release it moves to.
 type step struct{ at, to int }
@@ -136,8 +127,17 @@ type step struct{ at, to int }
 // assignment is the upgrades chosen so far for one deployment of a shape.
 type assignment struct {
 	shape *shape
-	to    []int // per variable, the release it moves to, or -1
-	moved []int // the variables that move, in the order chosen
+	to    []int    // per variable, the release it moves to, or -1
+	moved []int    // the variables that move, in the order chosen
+	asked []window // per variable, what the moves ask of it, worked out on demand
+	fresh bitset   // the variables whose window still holds
+}
+
+// window is the releases of a variable that the moves made accept: those from
+// lo up to hi.
+type window struct {
+	lo, hi int
+	near   bool // some package that bears on this one moves
 }
 
 func newAssignment(s *shape) assignment {
@@ -145,12 +145,13 @@ func newAssignment(s *shape) assignment {
 	for i := range to {
 		to[i] = -1
 	}
-	return assignment{shape: s, to: to}
+	return assignment{shape: s, to: to, asked: make([]window, len(s.vars)), fresh: newBitset(len(s.vars))}
 }
 
 func (a *assignment) set(at, to int) {
 	a.to[at] = to
 	a.moved = append(a.moved, at)
+	a.forget(at)
 }
 
 // undo takes back the latest choice.
@@ -158,12 +159,46 @@ func (a *assignment) undo() {
 	last := a.moved[len(a.moved)-1]
 	a.moved = a.moved[:len(a.moved)-1]
 	a.to[last] = -1
+	a.forget(last)
 }
 
 // drop takes back the choice for one variable.
 func (a *assignment) drop(at int) {
 	a.to[at] = -1
-	a.moved = slices.Delete(a.moved, slices.Index(a.moved, at), slices.Index(a.moved, at)+1)
+	i := slices.Index(a.moved, at)
+	a.moved = slices.Delete(a.moved, i, i+1)
+	a.forget(at)
+}
+
+// forget drops what was worked out about the variables a move of this one bears on.
+func (a *assignment) forget(at int) {
+	for i, word := range a.shape.near[at] {
+		a.fresh[i] &^= word
+	}
+}
+
+// askedOf returns what the moves made ask of the variable.
+func (a *assignment) askedOf(at int) *window {
+	w := &a.asked[at]
+	if a.fresh.has(at) {
+		return w
+	}
+	a.fresh.add(at)
+	id := a.shape.vars[at].id
+	*w = window{hi: math.MaxInt}
+	for i := range a.shape.near[at].all() {
+		if a.to[i] < 0 {
+			continue
+		}
+		w.near = true
+		needs := a.shape.vars[i].state.needs[a.to[i]]
+		for k := range needs {
+			if needs[k].id == id {
+				w.lo, w.hi = max(w.lo, needs[k].lo), min(w.hi, needs[k].hi)
+			}
+		}
+	}
+	return w
 }
 
 // flaw is a requirement on or of a moved package that does not hold.
@@ -203,8 +238,8 @@ func (a *assignment) flaws(since int, yield func(flaw) bool) {
 	for _, i := range a.moved[since:] {
 		v := &a.shape.vars[i]
 		needs := v.state.needs[a.to[i]]
-		for k, on := range a.shape.targetsOf(i, a.to[i]) {
-			if (on < 0 || !a.holds(&needs[k], on)) && !yield(flaw{i, on, needs[k]}) {
+		for k := range needs {
+			if on := a.shape.on(&needs[k]); (on < 0 || !a.holds(&needs[k], on)) && !yield(flaw{i, on, needs[k]}) {
 				return
 			}
 		}
@@ -219,8 +254,8 @@ func (a *assignment) flaws(since int, yield func(flaw) bool) {
 	}
 	for _, i := range a.moved[:since] {
 		needs := a.shape.vars[i].state.needs[a.to[i]]
-		for k, on := range a.shape.targetsOf(i, a.to[i]) {
-			if on >= 0 && slices.Contains(a.moved[since:], on) && !a.holds(&needs[k], on) && !yield(flaw{i, on, needs[k]}) {
+		for k := range needs {
+			if on := a.shape.on(&needs[k]); on >= 0 && slices.Contains(a.moved[since:], on) && !a.holds(&needs[k], on) && !yield(flaw{i, on, needs[k]}) {
 				return
 			}
 		}
@@ -238,22 +273,52 @@ func (a *assignment) valid(since int) bool {
 	return valid
 }
 
-// allows reports whether rule 3 allows one more upgrade.
+// allows reports whether rule 3 allows one more upgrade, of a package that does
+// not move yet.
 func (a *assignment) allows(at, to int) bool {
-	near := a.shape.near[at]
-	for _, moved := range a.moved {
-		if near.has(moved) {
-			return a.tried(at, to)
-		}
+	w := a.askedOf(at)
+	if !w.near {
+		// Moves elsewhere have no say.
+		return a.shape.alone(at).has(to)
 	}
-	// Moves elsewhere have no say.
-	return a.shape.alone(at).has(to)
+	return w.lo <= to && to < w.hi && a.accepts(at, to)
 }
 
-func (a *assignment) tried(at, to int) bool {
-	a.set(at, to)
-	defer a.undo()
-	return a.valid(len(a.moved) - 1)
+// accepts reports whether the release has what it requires, and whether those
+// that stay accept it: what flaws would find for the one move, looked up
+// directly.
+func (a *assignment) accepts(at, to int) bool {
+	v := &a.shape.vars[at]
+	needs := v.state.needs[to]
+	for k := range needs {
+		if on := a.shape.on(&needs[k]); on < 0 || !a.holds(&needs[k], on) {
+			return false
+		}
+	}
+	for k := range v.users {
+		if u := &v.users[k]; a.to[u.holder] < 0 && (to < u.need.lo || to >= u.need.hi) {
+			return false
+		}
+	}
+	return true
+}
+
+// takes reports whether rule 3 allows the set to be added to the moves made.
+func (a *assignment) takes(set []step) bool {
+	base := len(a.moved)
+	ok := true
+	for _, s := range set {
+		if a.to[s.at] >= 0 {
+			ok = false
+			break
+		}
+		a.set(s.at, s.to)
+	}
+	ok = ok && a.valid(base)
+	for len(a.moved) > base {
+		a.undo()
+	}
+	return ok
 }
 
 // exposed reports whether an advisory contains the running version.
@@ -287,9 +352,12 @@ func (s *shape) alone(at int) bitset {
 	v := &s.vars[at]
 	if v.alone == nil {
 		v.alone = newBitset(s.releaseCount(at))
-		fresh := newAssignment(s)
+		if s.still == nil {
+			s.still = newAssignment(s).to
+		}
+		none := assignment{shape: s, to: s.still}
 		for to := v.move.next; to < s.releaseCount(at); to++ {
-			if fresh.tried(at, to) {
+			if none.accepts(at, to) {
 				v.alone.add(to)
 			}
 		}

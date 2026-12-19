@@ -129,7 +129,7 @@ func TestExpectedWeight(t *testing.T) {
 
 func TestPendingDaysFollowTheFixesSeen(t *testing.T) {
 	in := Input{Releases: map[version.Package][]Release{pkg("a"): releases("a", "1.0.0", "1.0.1")}}
-	if got := pendingDays(newCatalog(&in)); got != 4 {
+	if got := pendingDays(catalogOf(&in)); got != 4 {
 		t.Errorf("with no history: %d days, want twice the prior", got)
 	}
 	// Three fixes each released ten days after their advisory.
@@ -138,7 +138,12 @@ func TestPendingDaysFollowTheFixesSeen(t *testing.T) {
 		in.Advisories = append(in.Advisories, Advisory{ID: id, Package: pkg("a"), Ranges: between("a", "", "1.0.1")})
 	}
 	in.Day = 10
-	if got := pendingDays(newCatalog(&in)); got != 12 {
+	if got := pendingDays(catalogOf(&in)); got != 12 {
 		t.Errorf("after slow fixes: %d days, want 12", got)
 	}
+}
+
+func catalogOf(in *Input) map[version.Package]*packageState {
+	catalog, _ := newCatalog(in)
+	return catalog
 }

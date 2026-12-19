@@ -7,6 +7,21 @@ import (
 	"exposure/internal/version"
 )
 
+// The starting policy's searches share an allowance that shrinks with every
+// distinct list of packages, since each costs time of its own.
+const (
+	closingWork      = 120_000_000 // for the sets that close an exposure
+	listWork         = 800_000     // taken off that for each list of packages
+	leastClosingWork = 20_000_000  // what is left however many lists there are
+	leastWork        = 100_000     // what each search may do when that is spent
+)
+
+// closingAllowance is what the sets that close exposures may take, among so
+// many lists of packages.
+func closingAllowance(lists int) allowance {
+	return allowance{max(leastClosingWork, closingWork-lists*listWork)}
+}
+
 // StartingPolicy is the starting policy of the specification (§14, as stage 3
 // has it): the baseline our planner is measured against.
 func StartingPolicy(in Input) []Upgrade {
@@ -166,7 +181,8 @@ func (w *walk) set() bool {
 		if w.failed[key] {
 			continue
 		}
-		set, _ := smallestSet(&u.a, w.ledger, c.at, c.closes, &w.closing, true)
+		set, _, work := smallestSet(&u.a, w.ledger, c.at, c.closes, max(w.closing.left, leastWork), true)
+		w.closing.draw(work)
 		if set == nil {
 			w.failed[key] = true
 			continue

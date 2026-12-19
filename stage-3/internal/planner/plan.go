@@ -54,10 +54,12 @@ type offer struct {
 	picks []pick // by package
 	units []*unit
 	gains []float64 // per unit, what it would gain now
+	worth []float64 // per unit of one pick, what it gains wherever rule 3 allows it
 
 	value float64 // the sum of the gains
 	cost  int     // slots it would newly take
 	stale bool    // waiting to be totalled
+	owed  bitset  // the units whose gains are to be worked out again
 	at    int     // place in the heap, -1 outside it
 }
 
@@ -73,15 +75,22 @@ type board struct {
 	ledger      *ledger
 	units       []*unit // by deployment
 	offers      offerHeap
-	known       map[string]bool   // offers made, by name
+	known       map[string]bool   // offers of several picks made, by name
+	single      map[single]bool   // offers of one pick made
 	proposed    []*offer          // those of propose, in order: map order is random
 	byPick      map[pick][]*offer // shared offers, by what they buy
 	running     map[version.Package][]*unit
 
 	failed map[attempt]bool // sets searched for in vain
 
-	closing, ahead allowance // the work left for the searches
-	large          [][]pick  // sets of many upgrades found so far
+	budget, ahead allowance // the work left for the searches
+	large         [][]pick  // sets of many upgrades found so far
+}
+
+// single tells apart the offers of one pick: a plain one is its deployment's.
+type single struct {
+	pick
+	deployment *unit
 }
 
 // attempt is what a search for a closing set depends on.
@@ -93,21 +102,30 @@ type attempt struct {
 }
 
 func newBoard(in *Input) *board {
-	catalog := newCatalog(in)
+	catalog, required := newCatalog(in)
 	b := &board{
 		day:         in.Day,
 		pendingDays: pendingDays(catalog),
 		catalog:     catalog,
 		ledger:      newLedger(in.Slots),
 		known:       map[string]bool{},
+		single:      map[single]bool{},
 		byPick:      map[pick][]*offer{},
 		running:     map[version.Package][]*unit{},
 		failed:      map[attempt]bool{},
 		ahead:       allowance{aheadWork},
 	}
-	shapes := newShapes(catalog)
+	shapes := newShapes(catalog, required)
 	b.seat(in, shapes)
-	b.closing = closingAllowance(len(shapes.byList))
+	members := 0
+	for _, u := range b.units {
+		for _, m := range u.members {
+			if m != nil {
+				members++
+			}
+		}
+	}
+	b.budget = allowance{max(leastPlanWork, planWork-members*memberWork)}
 	b.propose()
 	for _, o := range b.proposed {
 		b.value(o)
@@ -166,9 +184,9 @@ type wanted struct {
 // propose makes the offers: for each package of each deployment the release to
 // prefer if it can move alone, and the sets that take it where it cannot go so.
 func (b *board) propose() {
-	alone := newLedger(1 << 30) // nothing taken, room for any set
-	var sets []*wanted
-	named := map[string]*wanted{}
+	var closing []*want
+	asked := map[*variable]*want{}
+	var further []*want
 	for _, u := range b.units {
 		for i, m := range u.members {
 			if m == nil {
@@ -179,10 +197,32 @@ func (b *board) propose() {
 			if single >= 0 {
 				b.offer(u, []pick{{v.pkg, single}})
 			}
-			if v.sets == nil {
-				b.setsFor(u.a.shape, i, single, alone)
+			w := asked[v]
+			if w == nil {
+				w = &want{shape: u.a.shape, at: i}
+				asked[v] = w
+				if v.exposed() && !(single >= 0 && v.closes(single)) {
+					closing = append(closing, w)
+				}
+				if newest := v.newest(); newest >= 0 && newest != single {
+					further = append(further, w)
+				}
 			}
-			for _, set := range v.sets {
+			w.weight += m.weight()
+		}
+	}
+	alone := newLedger(1 << 30) // nothing taken, room for any set
+	b.findClosing(closing, alone)
+	b.findAhead(further, alone)
+
+	var sets []*wanted
+	named := map[string]*wanted{}
+	for _, u := range b.units {
+		for i, m := range u.members {
+			if m == nil {
+				continue
+			}
+			for _, set := range u.a.shape.vars[i].sets {
 				switch picks := b.picks(u.a.shape, set); {
 				case len(picks) == 0:
 				case len(picks) == 1 || picks[0].pkg.Ecosystem == version.Plain:
@@ -209,39 +249,87 @@ func (b *board) propose() {
 	}
 }
 
-// setsFor finds the smallest sets that do for variable i what its single
-// release does not: close an exposure, and reach the newest release, which is
-// the one least likely to be in a later advisory.
-func (b *board) setsFor(s *shape, i, single int, l *ledger) {
-	v := &s.vars[i]
-	v.sets = [][]step{}
-	fresh := newAssignment(s)
-	if v.exposed() && !(single >= 0 && v.closes(single)) {
-		set := b.reuse(&fresh, i, v.closes)
-		if set == nil {
-			set, _ = smallestSet(&fresh, l, i, v.closes, &b.closing, false)
-			b.keep(s, set)
+// want is a package of a list of packages that a set may be searched for.
+type want struct {
+	shape  *shape
+	at     int
+	weight float64 // of the exposures to it, over the deployments of the list
+}
+
+// findClosing looks for the smallest set that closes the exposure of each
+// package which cannot close it alone: cheaply for each, the weightiest first,
+// and then with more for those that need it.
+func (b *board) findClosing(wants []*want, l *ledger) {
+	slices.SortStableFunc(wants, func(a, b *want) int { return cmp.Compare(b.weight, a.weight) })
+	var hard []*want
+	for k, w := range wants {
+		share := 4 * (b.budget.left - finishWork) / (len(wants) - k)
+		if !b.seek(w, l, min(mostCheap, max(leastCheap, share))) {
+			hard = append(hard, w)
 		}
-		if set != nil {
-			v.sets = append(v.sets, set)
-		}
-		v.closing, v.hopeless = set, set == nil
 	}
-	if newest := v.newest(); newest >= 0 && newest != single {
+	for k, w := range hard {
+		// The last few share all that is left.
+		b.seek(w, l, max(mostCheap, (b.budget.left-finishWork)/min(3, len(hard)-k)))
+	}
+}
+
+// seek looks for the set that closes the exposure of one want, doing at most
+// about that much work, and reports whether there is nothing more to try.
+func (b *board) seek(w *want, l *ledger, most int) bool {
+	v := &w.shape.vars[w.at]
+	fresh := newAssignment(w.shape)
+	set, complete := b.reuse(&fresh, w.at, v.closes), true
+	if set == nil {
+		set, complete = b.search(&fresh, l, w.at, v.closes, min(most, b.budget.left-finishWork))
+		b.keep(w.shape, set)
+	}
+	v.closing, v.hopeless = set, set == nil
+	if set != nil {
+		v.sets = [][]step{set}
+	}
+	return set != nil || complete
+}
+
+// findAhead looks for sets that reach the newest release of each package, which
+// is the one least likely to be in a later advisory, the packages with the most
+// exposure first, while there is work to spare.
+func (b *board) findAhead(wants []*want, l *ledger) {
+	slices.SortStableFunc(wants, func(a, b *want) int { return cmp.Compare(b.weight, a.weight) })
+	for _, w := range wants {
+		v := &w.shape.vars[w.at]
+		newest := v.newest()
 		// Releases that requirements cannot tell from the newest are as good.
 		asGood := func(to int) bool {
 			return to == newest || v.state.kinds[to] == v.state.kinds[newest] && v.state.risk[to] <= v.state.risk[newest]
 		}
-		set := b.reuse(&fresh, i, asGood)
-		// Going further ahead is only worth a search while there is work to spare.
+		fresh := newAssignment(w.shape)
+		set := b.reuse(&fresh, w.at, asGood)
 		if set == nil && b.ahead.left > 0 {
-			set, _ = smallestSet(&fresh, l, i, asGood, &b.ahead, false)
-			b.keep(s, set)
+			before := b.budget.left
+			set, _ = b.search(&fresh, l, w.at, asGood, min(b.ahead.left, b.budget.left-finishWork))
+			b.ahead.draw(before - b.budget.left)
+			b.keep(w.shape, set)
 		}
 		if set != nil {
 			v.sets = append(v.sets, set)
 		}
 	}
+}
+
+// search looks for a set that the plan is not exact about, on what the plan has
+// left: at most about that much work, and none if that is nothing.
+func (b *board) search(a *assignment, l *ledger, at int, roots func(to int) bool, most int) (set []step, complete bool) {
+	if most <= 0 {
+		return nil, false
+	}
+	built := a.shape.net != nil
+	set, complete, work := smallestSet(a, l, at, roots, most, false)
+	if !built && a.shape.net != nil {
+		work += a.shape.net.cost
+	}
+	b.budget.draw(work)
+	return set, complete
 }
 
 // picks names the upgrades of a set, by package.
@@ -260,23 +348,26 @@ func (b *board) picks(s *shape, set []step) []pick {
 // of its picks is offered on its own too, to be ridden once its slot is taken.
 func (b *board) offer(u *unit, picks []pick) {
 	shared := picks[0].pkg.Ecosystem != version.Plain
-	name := offerName(u, picks)
-	if b.known[name] {
+	if !b.unmade(u, picks) {
 		return
 	}
 	o := &offer{picks: picks, at: -1}
-	b.known[name] = true
 	b.proposed = append(b.proposed, o)
 	if !shared {
 		b.reach(o, u)
 		return
 	}
-	seen := map[*unit]bool{}
+	var seen map[*unit]bool
+	if len(picks) > 1 {
+		seen = map[*unit]bool{}
+	}
 	for _, p := range picks {
 		b.byPick[p] = append(b.byPick[p], o)
 		for _, other := range b.running[p.pkg] {
 			if at := other.a.shape.local[p.pkg]; !seen[other] && p.to >= other.members[at].move.next {
-				seen[other] = true
+				if seen != nil {
+					seen[other] = true
+				}
 				b.reach(o, other)
 			}
 		}
@@ -284,6 +375,23 @@ func (b *board) offer(u *unit, picks []pick) {
 			b.offer(u, []pick{p})
 		}
 	}
+}
+
+// unmade records the offer of the picks, and reports whether it was not there.
+func (b *board) unmade(u *unit, picks []pick) bool {
+	if len(picks) == 1 {
+		key := single{pick: picks[0]}
+		if picks[0].pkg.Ecosystem == version.Plain {
+			key.deployment = u
+		}
+		made := b.single[key]
+		b.single[key] = true
+		return !made
+	}
+	name := offerName(u, picks)
+	made := b.known[name]
+	b.known[name] = true
+	return !made
 }
 
 // offerName tells offers apart: a plain one is also its deployment's.
@@ -302,19 +410,24 @@ func offerName(u *unit, picks []pick) string {
 }
 
 func (b *board) reach(o *offer, u *unit) {
-	near := newBitset(len(u.a.shape.vars))
-	for _, p := range o.picks {
-		if at, runs := u.a.shape.local[p.pkg]; runs {
-			for i, word := range u.a.shape.near[at] {
-				near[i] |= word
+	r := reach{o: o, i: len(o.units), only: -1}
+	if len(o.picks) == 1 {
+		r.only = u.a.shape.local[o.picks[0].pkg] // every unit of such an offer runs it
+		r.near = u.a.shape.near[r.only]
+		worth := 0.0
+		if m := u.members[r.only]; m != nil && o.picks[0].to >= m.move.next {
+			worth = b.worth(m, o.picks[0].to)
+		}
+		o.worth = append(o.worth, worth)
+	} else {
+		r.near = newBitset(len(u.a.shape.vars))
+		for _, p := range o.picks {
+			if at, runs := u.a.shape.local[p.pkg]; runs {
+				r.near.join(u.a.shape.near[at])
 			}
 		}
 	}
-	only := -1
-	if len(o.picks) == 1 {
-		only = u.a.shape.local[o.picks[0].pkg] // every unit of such an offer runs it
-	}
-	u.reach = append(u.reach, reach{o, len(o.units), near, only})
+	u.reach = append(u.reach, r)
 	o.units = append(o.units, u)
 }
 
@@ -349,7 +462,7 @@ func (b *board) apply(o *offer, u *unit) float64 {
 	var sum float64
 	for i := len(a.moved) - 1; i >= base; i-- {
 		at, to := a.moved[i], a.to[a.moved[i]]
-		gain := b.gain(u.members[at], to)
+		gain := b.worth(u.members[at], to)
 		if gain <= 0 && len(a.moved)-base > 1 {
 			a.drop(at)
 			if a.valid(base) {
@@ -377,26 +490,27 @@ func (b *board) regain(r *reach, u *unit) float64 {
 	if r.only < 0 {
 		return b.gainOf(r.o, u)
 	}
-	return b.gainAlone(u, r.only, r.o.picks[0].to)
+	return u.gainAlone(r.only, r.o.picks[0].to, r.o.worth[r.i])
 }
 
 // gainAlone is what one upgrade gains: its worth wherever rule 3 allows it.
-func (b *board) gainAlone(u *unit, at, to int) float64 {
-	m := u.members[at]
-	if u.a.to[at] >= 0 || m == nil || to < m.move.next || !u.a.allows(at, to) {
+func (u *unit) gainAlone(at, to int, worth float64) float64 {
+	if worth == 0 || u.a.to[at] >= 0 || !u.a.allows(at, to) {
 		return 0
 	}
-	return b.gain(m, to)
+	return worth
 }
 
-// value works the offer out afresh and puts it where it belongs in the heap.
+// value works the offer out afresh and puts it where it belongs in the heap. An
+// offer of several upgrades starts from the most it could gain, and is priced
+// when that brings it to the top.
 func (b *board) value(o *offer) {
 	o.gains = make([]float64, len(o.units))
 	for i, u := range o.units {
 		if len(o.picks) == 1 {
-			o.gains[i] = b.gainAlone(u, u.a.shape.local[o.picks[0].pkg], o.picks[0].to)
-		} else {
-			o.gains[i] = b.gainOf(o, u)
+			o.gains[i] = u.gainAlone(u.a.shape.local[o.picks[0].pkg], o.picks[0].to, o.worth[i])
+		} else if o.gains[i] = b.most(o, u); o.gains[i] > 0 {
+			o.owe(i)
 		}
 	}
 	o.value = 0
@@ -404,6 +518,20 @@ func (b *board) value(o *offer) {
 		o.value += gain
 	}
 	b.place(o)
+}
+
+// most is what the offer would gain on the unit if rule 3 allowed every upgrade
+// of it that gains.
+func (b *board) most(o *offer, u *unit) float64 {
+	var sum float64
+	for _, p := range o.picks {
+		if at, runs := u.a.shape.local[p.pkg]; runs && u.a.to[at] < 0 {
+			if m := u.members[at]; m != nil && p.to >= m.move.next {
+				sum += max(0, b.worth(m, p.to))
+			}
+		}
+	}
+	return sum
 }
 
 // place works out the offer's cost and puts it where it belongs in the heap.
@@ -423,10 +551,16 @@ func (b *board) place(o *offer) {
 }
 
 // fill takes offers, best first, while any can be had. One that costs more than
-// is left comes back if a slot it needs is taken for another.
+// is left comes back if a slot it needs is taken for another. An offer of
+// several upgrades is costly to price, so its gains are worked out again only
+// when it comes to the top.
 func (b *board) fill() {
 	for b.offers.Len() > 0 {
 		o := heap.Pop(&b.offers).(*offer)
+		if !o.owed.empty() {
+			b.reprice(o)
+			continue
+		}
 		if o.value <= 0 || o.cost > b.ledger.left() {
 			continue
 		}
@@ -480,12 +614,10 @@ func (b *board) settle(changed []*unit, from []int) {
 		}
 		for _, r := range u.reach {
 			if r.i < len(r.o.gains) && r.near.meets(moved) {
-				if gain := b.regain(&r, u); gain != r.o.gains[r.i] {
-					r.o.value += gain - r.o.gains[r.i]
-					r.o.gains[r.i] = gain
-					if math.Abs(r.o.value) < negligible {
-						r.o.value = 0
-					}
+				switch {
+				case r.only < 0 && r.o.at >= 0:
+					r.o.owe(r.i)
+				case b.gained(r.o, r.i, b.regain(&r, u)):
 					mark(r.o)
 				}
 			}
@@ -506,6 +638,37 @@ func (b *board) settle(changed []*unit, from []int) {
 	}
 }
 
+// gained records what the offer now gains on one of its units, and reports
+// whether that changed.
+func (b *board) gained(o *offer, i int, gain float64) bool {
+	if gain == o.gains[i] {
+		return false
+	}
+	o.value += gain - o.gains[i]
+	o.gains[i] = gain
+	if math.Abs(o.value) < negligible {
+		o.value = 0
+	}
+	return true
+}
+
+// owe notes that the offer's gain on a unit is to be worked out again.
+func (o *offer) owe(i int) {
+	if o.owed == nil {
+		o.owed = newBitset(len(o.units))
+	}
+	o.owed.add(i)
+}
+
+// reprice works out the gains owed and puts the offer back where it belongs.
+func (b *board) reprice(o *offer) {
+	for i := range o.owed.all() {
+		b.gained(o, i, b.gainOf(o, o.units[i]))
+	}
+	clear(o.owed)
+	b.place(o)
+}
+
 // close returns a set that closes the exposure of variable at within the slots
 // left, or nil. A set that propose looked for in vain is not looked for again,
 // since moves already made only narrow the choice.
@@ -514,14 +677,46 @@ func (b *board) close(u *unit, at int) []step {
 	if set := b.reuse(&u.a, at, v.closes); b.fits(u, set) {
 		return set
 	}
-	if v.hopeless {
+	if !v.hopeless {
+		share := max(leastCheap, b.budget.left/64)
+		set, complete := b.search(&u.a, b.ledger, at, v.closes, min(share, b.budget.left))
+		if set != nil || complete {
+			return set
+		}
+	}
+	// The work for it is gone. One upgrade is still found, and the set found
+	// when there was more to spend may serve.
+	if set := b.alone(u, at); set != nil {
+		return set
+	}
+	if b.fits(u, v.closing) && u.a.takes(v.closing) {
+		return v.closing
+	}
+	return nil
+}
+
+// alone returns the one upgrade of variable at that closes an exposure, rule 3
+// allows and the slots fit, or nil: one whose slot is taken before one that
+// needs a new slot, then the least exposed, then the newest.
+func (b *board) alone(u *unit, at int) []step {
+	v := &u.a.shape.vars[at]
+	best, paid := -1, 0
+	for to := v.move.next; to < len(v.state.releases); to++ {
+		if v.state.releases[to].Yanked || !v.closes(to) || !u.a.allows(at, to) {
+			continue
+		}
+		cost := b.ledger.cost(u.d.ID, v.pkg, v.state, to)
+		if cost > b.ledger.left() {
+			continue
+		}
+		if best < 0 || cost < paid || cost == paid && v.state.risk[to] <= v.state.risk[best] {
+			best, paid = to, cost
+		}
+	}
+	if best < 0 {
 		return nil
 	}
-	set, complete := smallestSet(&u.a, b.ledger, at, v.closes, &b.closing, false)
-	if set == nil && !complete && len(u.a.moved) == 0 && b.fits(u, v.closing) {
-		return v.closing // found when there was more work to spend
-	}
-	return set
+	return []step{{at, best}}
 }
 
 // fits reports whether the slots left allow the set.

@@ -9,29 +9,29 @@ import (
 
 // The searches of a plan are bounded by their work, in releases looked at, and
 // never by the clock, so that the same input gets the same plan in a bounded
-// time. A search draws on an allowance that the whole plan shares, so that one
-// hard deployment can have nearly all of it and a full fleet still ends in time.
-// Every distinct list of packages costs time of its own, and so takes from it.
+// time. All of a plan's searches draw on one allowance. Every list of packages
+// is searched cheaply first, the weightiest exposure first, so that no hard one
+// starves the others; then those that need more get what is left. What a plan
+// does besides searching grows with the packages its deployments run, so that a
+// large fleet has less to search with.
 const (
-	closingWork      = 120_000_000 // for the sets that close an exposure
-	listWork         = 800_000     // taken off that for each list of packages
-	leastClosingWork = 20_000_000  // what is left however many lists there are
-	aheadWork        = 5_000_000   // for the sets that only move further ahead
-	leastWork        = 100_000     // what each search may do when that is spent
+	planWork         = 130_000_000 // for all the searches of a plan, less
+	memberWork       = 9_000       // for each package of each deployment,
+	leastPlanWork    = 45_000_000  // but never less than this
+	finishWork       = 6_000_000   // of it, held back to fill the slots left over
+	leastCheap       = 30_000      // what a first search may do when many are waiting
+	mostCheap        = 2_000_000   // and when few are
+	aheadWork        = 5_000_000   // the most for the sets that only move further ahead
 	firstWork        = 100_000     // for the preferred order to find a set
 	improveWork      = 200_000     // the most for a plan to find a smaller set
 	leastImproveWork = 10_000      // and the least
 	exactWork        = 20_000_000  // the most to show that no set is smaller
 )
 
-// closingAllowance is what the sets that close exposures may take, among so
-// many lists of packages.
-func closingAllowance(lists int) allowance {
-	return allowance{max(leastClosingWork, closingWork-lists*listWork)}
-}
-
 // allowance is the work left for the searches that share it.
 type allowance struct{ left int }
+
+func (a *allowance) draw(work int) { a.left = max(0, a.left-work) }
 
 // ledger is the slots a plan has taken.
 type ledger struct {
@@ -100,7 +100,6 @@ type search struct {
 	work  int  // releases looked at
 	limit int  // the most to do
 	exact bool // go far to show that no set is smaller
-	spent bool // the allowance is gone
 	until int  // the work to stop at
 	cut   bool // stopped with choices untried
 
@@ -114,14 +113,15 @@ type search struct {
 // one of the releases roots accepts and fits the slots left, adding nothing to
 // a; of equally small sets, the one it meets first, trying releases in order of
 // preference. The set is nil if it found none, and complete reports that it
-// stopped for want of nothing to try and not of work. An exact search goes far
-// to show that no set is smaller; any other looks only a little further.
-func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from *allowance, exact bool) (set []step, complete bool) {
+// stopped for want of nothing to try and not of work. It does about limit work at
+// most, and reports what it did. An exact search goes far to show that no set is
+// smaller; any other looks only a little further.
+func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, limit int, exact bool) (set []step, complete bool, work int) {
 	if a.shape.vars[at].state == nil {
-		return nil, true
+		return nil, true, 0
 	}
 	if l.left() == 0 && l.shared[a.shape.vars[at].pkg] == nil {
-		return nil, true // no slot is left, and none to join
+		return nil, true, 0 // no slot is left, and none to join
 	}
 	free := make([]bitset, len(a.shape.vars))
 	for i := range a.shape.vars {
@@ -135,7 +135,7 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from
 		}
 	}
 	if wanted.empty() {
-		return nil, true
+		return nil, true, 0
 	}
 	start := slices.Clone(net.all)
 	copy(net.releases(start, at), wanted)
@@ -154,15 +154,14 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from
 		changed = append(changed, i)
 	}
 	s := &search{net: net, free: free, left: l.left(), begun: a.to, best: len(a.shape.vars) + 1,
-		failures: make([]int, len(a.shape.vars)), limit: max(from.left, leastWork), exact: exact, spent: from.left == 0}
-	defer func() { from.left = max(0, from.left-s.work) }()
+		failures: make([]int, len(a.shape.vars)), limit: limit, exact: exact}
 	if net.propagate(start, changed, &s.work) >= 0 {
-		return nil, true
+		return nil, true, s.work
 	}
 	s.least = s.upgrades(start)
 	s.run(start)
 	if s.found == nil {
-		return nil, !s.cut
+		return nil, !s.cut, s.work
 	}
 	for i := range a.shape.vars {
 		if a.to[i] < 0 && !net.staying(s.found).has(i) {
@@ -171,7 +170,7 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from
 			}
 		}
 	}
-	return set, !s.cut
+	return set, !s.cut, s.work
 }
 
 // run searches in the order of preference, which finds small sets early. Where
@@ -189,14 +188,11 @@ func (s *search) run(start state) {
 }
 
 // improveUntil is how far a search goes on once it has a set, to find a smaller
-// one: far if it is exact; otherwise a quarter as much again as the set took to find,
-// within bounds, and not at all once the allowance is spent.
+// one: far if it is exact; otherwise a quarter as much again as the set took to
+// find, within bounds.
 func (s *search) improveUntil() int {
-	switch {
-	case s.exact:
+	if s.exact {
 		return min(s.limit, s.work+exactWork)
-	case s.spent:
-		return s.work
 	}
 	return min(s.limit, s.work+min(max(s.work/4, leastImproveWork), improveWork))
 }

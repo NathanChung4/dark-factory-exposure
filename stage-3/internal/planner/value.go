@@ -40,6 +40,22 @@ type member struct {
 	move  *move
 	fixBy map[string]int64 // fix-by days of its open exposures, by advisory
 	wait  float64          // days it would otherwise wait for another chance
+	gains []float64        // per release, its gain, kept once worked out
+}
+
+// worth is gain, worked out once for each release: offers of several upgrades
+// ask it again every time they are priced.
+func (b *board) worth(m *member, target int) float64 {
+	if m.gains == nil {
+		m.gains = make([]float64, len(m.state.releases))
+		for i := range m.gains {
+			m.gains[i] = math.NaN()
+		}
+	}
+	if math.IsNaN(m.gains[target]) {
+		m.gains[target] = b.gain(m, target)
+	}
+	return m.gains[target]
 }
 
 // gain is the value of moving the member to a newer release: the weight it saves

@@ -1,6 +1,10 @@
 package planner
 
-import "slices"
+import (
+	"slices"
+
+	"exposure/internal/version"
+)
 
 // A set of many upgrades is costly to find, and one found for a deployment often
 // serves others that run the same packages at other versions. The plan keeps the
@@ -23,7 +27,13 @@ func (b *board) keep(s *shape, set []step) {
 // upgrades it takes only those that the one to at cannot go without.
 func (b *board) reuse(a *assignment, at int, roots func(to int) bool) []step {
 	base := len(a.moved)
+	v := &a.shape.vars[at]
 	for _, picks := range b.large {
+		// The set must move the package, to a release that will do.
+		k, moves := slices.BinarySearchFunc(picks, v.pkg, func(p pick, pkg version.Package) int { return p.pkg.Compare(pkg) })
+		if !moves || v.state == nil || picks[k].to < v.move.next || !roots(picks[k].to) {
+			continue
+		}
 		for _, p := range picks {
 			i, runs := a.shape.local[p.pkg]
 			if runs && a.to[i] < 0 && a.shape.vars[i].state != nil && p.to >= a.shape.vars[i].move.next {
@@ -31,7 +41,7 @@ func (b *board) reuse(a *assignment, at int, roots func(to int) bool) []step {
 			}
 		}
 		var to []int // the whole set, if it serves here
-		if a.to[at] >= 0 && slices.Index(a.moved, at) >= base && roots(a.to[at]) && a.valid(base) {
+		if a.to[at] >= 0 && slices.Index(a.moved, at) >= base && a.valid(base) {
 			to = slices.Clone(a.to)
 		}
 		for len(a.moved) > base {

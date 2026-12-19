@@ -16,6 +16,7 @@ type network struct {
 	offsets []int   // per variable, where its releases start in a state
 	arcs    [][]arc // per variable
 	all     state   // every move that some consistent choice could include
+	cost    int     // the work of building it
 
 	// What propagation works with.
 	pending []int
@@ -175,7 +176,7 @@ func (s *shape) network() *network {
 			}
 		}
 	}
-	n.propagate(n.all, every, new(int)) // every variable may stay, so none is left nothing
+	n.propagate(n.all, every, &n.cost) // every variable may stay, so none is left nothing
 	s.net = n
 	return n
 }
@@ -188,6 +189,7 @@ func (n *network) join(b *shapes, i, j int) {
 		back = b.goingWith(s.vars[j].pkg, s.vars[i].pkg)
 	}
 	mine, theirs := b.keeping(s, i, j, back), b.keeping(s, j, i, with)
+	n.cost += 2 * (s.releaseCount(i) + s.releaseCount(j)) // what joining them takes
 	n.arcs[i] = append(n.arcs[i], arc{on: j, with: with, back: back, keeps: mine, stays: theirs})
 	n.arcs[j] = append(n.arcs[j], arc{on: i, with: back, back: with, keeps: theirs, stays: mine})
 }
@@ -201,7 +203,7 @@ func (s *shape) releaseCount(i int) int {
 
 func (s *shape) runsAll(needs []need) bool {
 	for _, n := range needs {
-		if _, run := s.local[n.pkg]; !run {
+		if s.on(&n) < 0 {
 			return false
 		}
 	}

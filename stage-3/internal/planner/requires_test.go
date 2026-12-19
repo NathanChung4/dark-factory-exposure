@@ -344,9 +344,9 @@ func TestTheSmallestSetIsTheSmallest(t *testing.T) {
 				continue
 			}
 			ranges := judge.advisory(e.AdvisoryID).Ranges
-			set, _ := smallestSet(&a, l, at, func(to int) bool {
+			set, _, _ := smallestSet(&a, l, at, func(to int) bool {
 				return !version.Inside(a.shape.vars[at].state.releases[to].Version, ranges)
-			}, &allowance{closingWork}, true)
+			}, closingWork, true)
 			want := judge.smallest(d, has, used, e)
 			if len(set) != want {
 				t.Fatalf("seed %d: a set of %d upgrades of %s closes %s, found %d\nholding %v\n%s",

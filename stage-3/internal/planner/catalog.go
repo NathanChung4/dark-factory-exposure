@@ -91,6 +91,7 @@ type packageState struct {
 // package that meet it: those from lo up to hi.
 type need struct {
 	pkg    version.Package
+	id     int // the package's place among those required, the same for all releases
 	rng    version.Range
 	lo, hi int
 }
@@ -106,7 +107,7 @@ type move struct {
 	next int // index of the first newer release
 }
 
-func newCatalog(in *Input) map[version.Package]*packageState {
+func newCatalog(in *Input) (map[version.Package]*packageState, map[version.Package]int) {
 	catalog := make(map[version.Package]*packageState, len(in.Releases))
 	for pkg, releases := range sortedReleases(in.Releases) {
 		catalog[pkg] = &packageState{releases: releases, moves: map[string]*move{}}
@@ -126,18 +127,24 @@ func newCatalog(in *Input) map[version.Package]*packageState {
 	for _, p := range catalog {
 		p.index()
 	}
-	link(catalog)
-	return catalog
+	return catalog, link(catalog)
 }
 
-// link places every requirement among the releases of the package it names.
-func link(catalog map[version.Package]*packageState) {
+// link places every requirement among the releases of the package it names, and
+// numbers the packages that are required.
+func link(catalog map[version.Package]*packageState) map[version.Package]int {
+	required := map[version.Package]int{}
 	bounds := map[version.Package][]int{} // where some requirement starts or ends
 	for _, p := range catalog {
 		p.needs = make([][]need, len(p.releases))
 		for i, r := range p.releases {
 			for _, asked := range r.Requires {
-				n := need{pkg: asked.Package, rng: asked.Range}
+				id, named := required[asked.Package]
+				if !named {
+					id = len(required)
+					required[asked.Package] = id
+				}
+				n := need{pkg: asked.Package, id: id, rng: asked.Range}
 				if on := catalog[asked.Package]; on != nil {
 					n.lo, n.hi = on.between(asked.Range)
 					bounds[asked.Package] = append(bounds[asked.Package], n.lo, n.hi)
@@ -168,6 +175,7 @@ func link(catalog map[version.Package]*packageState) {
 			p.kinds[i] = kind{segment, id}
 		}
 	}
+	return required
 }
 
 // between returns the run of releases inside the range.
