@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from model import play
+from model import Play
 from support import (FEED, OPS, SCANNER, Service, advisory, fleet, kill_and_start, like, ok,
                      refused, team_token, together)
 
@@ -15,9 +15,9 @@ IDS = [f"d{n}" for n in range(12)]
 @pytest.fixture
 def history(svc):
     """A played fleet with a new feed token and stored answers. Returns what must stay true."""
-    for model, _ in play(svc, 99, days=25):
-        pass
-    day = model.day
+    played = Play(svc, 99)
+    played.play(25, compare=False)
+    model, day = played.model, played.model.day
     ok(svc.new_token("feed-2", day, role="feed", key="T"))
     ok(svc.new_token("team-2", day, team_id="t1"))
     kept = {
@@ -25,6 +25,10 @@ def history(svc):
         "scan": ("/deployments/d1/scans", SCANNER, {"day": day, "packages": []}),
         "plan": ("/plans", OPS, {"day": day + 1, "slots": 3}),
         "refused": ("/releases", "feed-2", {"package": "kept", "version": "1.0.0", "day": day + 1}),
+        "yank": ("/yanks", "feed-2", {"package": "kept", "version": "1.0.0", "day": day + 1}),
+        "freeze": ("/freezes", "team-2", {"deployment_id": next(
+            d for d, about in model.deployments.items() if about["team_id"] == "t1"),
+            "from": day + 40, "until": day + 41, "day": day + 1}),
         "stale": ("/plans", OPS, {"day": 0, "slots": 3}),
         # These two would succeed if sent afresh: their causes are removed below.
         "unknown": ("/deployments/d2/scans", SCANNER,
@@ -63,6 +67,8 @@ def still_true(svc, history):
     refused(svc.plan(day - 1, 1), 409, "stale_time")
     refused(svc.post("/releases", "feed-2", {"package": "kept", "version": "1.0.0", "day": day}),
             409, "already_released")
+    refused(svc.post("/yanks", "feed-2", {"package": "kept", "version": "1.0.0", "day": day}),
+            409, "already_yanked")
     known = min(model.advisories)
     refused(svc.post("/advisories", "feed-2", {
         "advisory_id": known, "package": "p0", "ranges": [{"introduced": None, "fixed": None}],
@@ -147,6 +153,23 @@ def test_every_answered_write_survives_a_kill(svc):
 
     together([lambda k=k: check(k) for k in sample])
     again.close()
+
+
+def test_a_fleet_goes_on_after_kills_and_imports(svc):
+    """The model checks every day of a fleet whose service is killed and moved on the way:
+    yanks, freezes, written forms and fix-by days all live on."""
+    played = Play(svc, 41, slots=(1, 3, 1000))
+    for day in range(36):
+        if day in (8, 24):
+            kill_and_start()
+            svc.reconnect()
+        if day in (16, 24):
+            document = ok(svc.get("/_test/export"))
+            ok(svc.reset(fleet()), 204)
+            ok(svc.send("POST", "/_test/import", raw=json.dumps(document, sort_keys=True)), 204)
+        played.play(1)
+        if day % 8 == 0:
+            played.compare_records()
 
 
 # --- export and import -------------------------------------------------------------------

@@ -94,14 +94,14 @@ class Service:
                                                        likelihood, day), key)
 
     def flag(self, advisory_id, day=0, key=None):
-        return self.post(f"/advisories/{advisory_id}/exploited", FEED, {"day": day}, key)
+        return self.post(f"/advisories/{segment(advisory_id)}/exploited", FEED, {"day": day}, key)
 
     def scan(self, deployment_id, running, day=0, key=None):
-        return self.post(f"/deployments/{deployment_id}/scans", SCANNER,
+        return self.post(f"/deployments/{segment(deployment_id)}/scans", SCANNER,
                          {"day": day, "packages": packages(running)}, key)
 
     def change(self, deployment_id, day=0, key=None, **new):
-        return self.post(f"/deployments/{deployment_id}/changes", OPS, {"day": day, **new}, key)
+        return self.post(f"/deployments/{segment(deployment_id)}/changes", OPS, {"day": day, **new}, key)
 
     def plan(self, day=0, slots=1000, key=None):
         return self.post("/plans", OPS, {"day": day, "slots": slots}, key)
@@ -114,7 +114,7 @@ class Service:
         return ok(self.get("/summary", OPS))
 
     def deployment(self, deployment_id, token=OPS):
-        return ok(self.get(f"/deployments/{deployment_id}", token))["deployment"]
+        return ok(self.get(f"/deployments/{segment(deployment_id)}", token))["deployment"]
 
     def exposures(self, token=OPS, limit=500, **params):
         """Every open exposure the token sees, page by page."""
@@ -139,6 +139,11 @@ class Service:
         return {"summary": self.summary(), "exposures": self.exposures(),
                 "deployments": [self.deployment(d) for d in deployments],
                 "advisories": [ok(self.get(f"/advisories/{a}", OPS)) for a in advisories]}
+
+
+def segment(an_id):
+    """An id as a path segment. `.` and `..` are ids, which a client would drop if unescaped."""
+    return an_id.replace(".", "%2E") if an_id in (".", "..") else an_id
 
 
 def ok(answer, status=200):

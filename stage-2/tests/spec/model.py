@@ -168,6 +168,7 @@ class Play:
         ok(svc.reset(self.body), 204)
         self.model = Model(self.body)
         self.day, self.serial = 0, 0
+        self.stage = 2          # 1 while a stage 1 service is played: no yanks, freezes, ecosystems
 
     def release(self, p):
         version = versions.generate(self.rng, p[0])
@@ -220,8 +221,8 @@ class Play:
         ok(self.svc.freeze(d, first, last, self.day, token), 201)
         self.model.freeze(d, first, last, self.day)
 
-    def events(self, stage=2):
-        """The day's feed, scans and changes; `stage=1` leaves out yanks and freezes."""
+    def events(self):
+        """The day's feed, scans and changes."""
         rng, model, day = self.rng, self.model, self.day
         for p in self.pool if day == 0 else rng.sample(self.pool, 2):
             for _ in range(4 if day == 0 else 1):
@@ -243,9 +244,9 @@ class Play:
                               {"windows": rng.sample(range(7), rng.randint(1, 4))}])
             ok(self.svc.change(d, day, **new))
             model.change(d, day, **new)
-        if stage > 1 and rng.random() < 0.4:
+        if self.stage > 1 and rng.random() < 0.4:
             self.yank()
-        if stage > 1 and rng.random() < 0.4:
+        if self.stage > 1 and rng.random() < 0.4:
             self.freeze()
 
     def compare(self):
@@ -261,6 +262,8 @@ class Play:
         rng, model, day = self.rng, self.model, self.day
         n = rng.choice(self.slots)
         plan = ok(self.svc.plan(day, n), 201)["plan"]
+        if self.stage == 1:
+            plan["upgrades"] = [{"ecosystem": "plain", **up} for up in plan["upgrades"]]
         model.day = day
         model.check_plan(plan, day, n)
         if self.judge:

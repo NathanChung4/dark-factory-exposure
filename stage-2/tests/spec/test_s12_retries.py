@@ -84,7 +84,8 @@ def test_refusals_are_repeated_after_the_cause_is_gone(ready):
         refused(refusals[name][1], status, code)
 
     refuse("stale", 409, "stale_time", lambda: ready.release("libq", "1.0.0", 9, key="r1"))
-    refuse("released", 409, "already_released", lambda: ready.release("libz", "1.0.0", 11, key="r2"))
+    refuse("released", 409, "already_released",
+           lambda: ready.release("libz", "1.0.0", 11, key="r2"))
     refuse("unknown", 409, "unknown_release",
            lambda: ready.scan("d1", {"libq": "1.0.0"}, 10, key="r3"))
     refuse("taken", 409, "token_taken", lambda: ready.new_token(OPS, 10, role="feed", key="r4"))

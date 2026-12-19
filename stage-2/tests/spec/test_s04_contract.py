@@ -5,7 +5,7 @@ import json
 import pytest
 
 from support import (FEED, OPS, SCANNER, advisory, deployment, fleet, like, ok, refused,
-                     team_token)
+                     segment, team_token)
 
 T1, T2 = team_token("t1"), team_token("t2")
 
@@ -94,6 +94,19 @@ def test_unknown_ids_in_a_path(settled):
     refused(settled.get("/advisories/nope", OPS), 404, "not_found")
     refused(settled.get("/deployments/nope", FEED), 403, "forbidden")
     refused(settled.get("/advisories/nope", T1), 403, "forbidden")
+
+
+@pytest.mark.parametrize("an_id", [".", "..", "a:b", "-", "_", "x" * 64, "deployments"])
+def test_any_id_works_in_a_path(blank, an_id):
+    """§3 allows ids that a path treats specially, also when a client escapes them."""
+    ok(blank.reset(fleet([deployment(an_id)])), 204)
+    ok(blank.advise(an_id), 201)
+    for form in (segment(an_id), "".join(f"%{ord(c):02X}" for c in an_id)):
+        like(ok(blank.get(f"/deployments/{form}", OPS))["deployment"], {"deployment_id": an_id})
+        like(ok(blank.get(f"/advisories/{form}", OPS))["advisory"], {"advisory_id": an_id})
+        ok(blank.post(f"/deployments/{form}/scans", SCANNER, {"day": 0, "packages": []}))
+    ok(blank.change(an_id, criticality=1))
+    ok(blank.flag(an_id))
 
 
 # --- §4: order of checks -----------------------------------------------------------------

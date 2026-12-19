@@ -1,4 +1,4 @@
-"""Whole quarters played by the event's stage 1 simulator.
+"""Whole quarters played by the event's stage 2 simulator.
 
 The simulator checks rules 3 and 4, the 1 s limit and the list of exposures every day;
 `audit` compares every record at the end. Any difference is a `WorldError`, worth 0."""
@@ -9,6 +9,7 @@ import sys
 import pytest
 
 import starting_policy
+import versions
 from support import BASE_URL, REPORT
 
 KICKOFF = pathlib.Path(os.environ.get(
@@ -16,9 +17,9 @@ KICKOFF = pathlib.Path(os.environ.get(
 sys.path.insert(0, str(KICKOFF / "challenges/exposure/test"))
 
 import held  # noqa: E402
-import world_1 as sim  # noqa: E402
+import world_2 as sim  # noqa: E402
 
-SEEDS = (501, 502, 503)
+SEEDS = (601, 602, 603)
 
 
 def play(quarter, url, world=sim.World):
@@ -34,15 +35,24 @@ def play(quarter, url, world=sim.World):
 
 
 class Starting(sim.World):
-    """Also compares each plan with the starting policy written from §14."""
+    """Also compares each plan with the starting policy written from the text."""
 
     def plan(self, slots):
+        def key(text):
+            return tuple(text.split("/"))
+
         want = starting_policy.plan(
-            self.day, slots, {d: {**row, "running": self.reported[d] or {}}
-                              for d, row in self.deployments.items()},
-            self.releases, self.advisories, {(d, a): e["opened_day"] for d, a, e in self.pairs()})
+            self.day, slots,
+            {d: {**row, "running": {key(p): v for p, v in (self.reported[d] or {}).items()},
+                 "freezes": self.frozen.get(d, ())} for d, row in self.deployments.items()},
+            {key(p): released for p, released in self.releases.items()},
+            {(key(p), v) for p, gone in self.yanked.items() for v in self.releases[p]
+             if any(versions.same(key(p)[0], v, y) for y in gone)},
+            {a: {**about, "package": (about["ecosystem"], about["package"])}
+             for a, about in self.advisories.items()},
+            {(d, a): e["opened_day"] for d, a, e in self.pairs()})
         super().plan(slots)
-        got = starting_policy.named(self.last_answer[1]["plan"])
+        got = starting_policy.upgrades_of(self.last_answer[1]["plan"])
         assert got == want, f"day {self.day}"
 
 
@@ -60,4 +70,4 @@ def test_default_quarter(starting, seed):
 
 
 def test_largest_quarter(starting):
-    check("seed 504, largest", sim.make_quarter(504, **sim.largest()), starting)
+    check("seed 604, largest", sim.make_quarter(604, **sim.largest()), starting)

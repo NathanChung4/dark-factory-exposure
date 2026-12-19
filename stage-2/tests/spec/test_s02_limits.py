@@ -8,11 +8,18 @@ import pytest
 
 from model import Model
 from support import (FEED, IN_FLIGHT, OPS, SCANNER, Service, advisory, deployment, kill_and_start,
-                     like, ok, packages, team_token, together)
+                     like, ok, team_token, together)
+from versions import ECOSYSTEMS
 
 TEAMS = [f"t{n}" for n in range(20)]
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
-NAMES = [f"lib{n}" for n in range(100)]
+NAMES = [(ECOSYSTEMS[n % 4], f"lib{n}") for n in range(100)]
+
+
+def text(name, n):
+    """The n-th release of a package, in the way of its ecosystem."""
+    return {"plain": f"1.{n}.0", "wren": f"1.{n}.0-rc.1+build.{n}", "heron": f"1!1.{n}.0.post1",
+            "crane": f"1:1.{n}~rc1-1"}[name[0]]
 
 
 @pytest.fixture(scope="module")
@@ -29,14 +36,14 @@ def full():
     model = Model(body)
 
     def release(name, n, day):
-        ok(svc.release(name, f"1.{n}.0", day), 201)
-        model.release(name, f"1.{n}.0", day)
+        ok(svc.release(name, text(name, n), day), 201)
+        model.release(name, text(name, n), day)
 
     for name in NAMES:
         for n in range(12):
             release(name, n, 0)
     for d in DEPLOYMENTS:
-        running = {p: f"1.{rng.randint(0, 5)}.0" for p in rng.sample(NAMES, 30)}
+        running = {p: text(p, rng.randint(0, 5)) for p in rng.sample(NAMES, 30)}
         ok(svc.scan(d, running, 0))
         model.scan(d, running, 0)
     later = [(name, n) for n in range(12, 30) for name in NAMES]
@@ -45,14 +52,22 @@ def full():
             release(name, n, day)
         for n in range(day * 600 // 180, (day + 1) * 600 // 180):
             low = rng.randint(0, 8)
-            sent = advisory(f"A{n}", rng.choice(NAMES),
-                            [(f"1.{low}.0", f"1.{low + rng.randint(2, 20)}.0")],
+            name = rng.choice(NAMES)
+            sent = advisory(f"A{n}", name,
+                            [(text(name, low), text(name, low + rng.randint(2, 20)))],
                             rng.randint(0, 100), rng.randint(0, 1000), day)
             ok(svc.post("/advisories", FEED, sent), 201)
             model.publish(sent)
             if rng.random() < 0.15:
                 ok(svc.flag(f"A{n}", day))
                 model.flag(f"A{n}", day)
+        if day % 3 == 0:
+            gone = NAMES[day % 100], text(NAMES[day % 100], 9)
+            ok(svc.yank(*gone, day))
+            model.yank(*gone, day)
+        frozen = DEPLOYMENTS[day]
+        ok(svc.freeze(frozen, day, day + 6, day), 201)
+        model.freeze(frozen, day, day + 6, day)
         plan = ok(svc.plan(day, 1000), 201)["plan"]
         model.day = day
         if day % 30 == 0:
@@ -60,7 +75,8 @@ def full():
         moved = {}
         for up in plan["upgrades"]:
             if up["deployment_id"] in moved or len(moved) < 20:
-                moved.setdefault(up["deployment_id"], {})[up["package"]] = up["version"]
+                moved.setdefault(up["deployment_id"], {})[
+                    (up["ecosystem"], up["package"])] = up["version"]
         for d, new in moved.items():
             running = {**model.deployments[d]["running"], **new}
             ok(svc.scan(d, running, day))
@@ -73,6 +89,8 @@ def test_full_volume(full):
     svc, model = full
     assert sum(map(len, model.releases.values())) == 3000 and len(model.advisories) == 600
     assert svc.exposures() == model.exposures()
+    for e in ECOSYSTEMS:
+        assert svc.exposures(ecosystem=e) == [x for x in model.exposures() if x["ecosystem"] == e]
     like(svc.summary(), model.summary())
 
 
@@ -120,6 +138,5 @@ def test_restart_at_full_volume(full):
     like(again.summary(), model.summary())
     assert again.exposures() == model.exposures()
     for d in DEPLOYMENTS[::10]:
-        like(again.deployment(d), {"packages": packages(dict(sorted(
-            model.deployments[d]["running"].items())))})
+        like(again.deployment(d), {"packages": model.record(d)["packages"]})
     again.close()

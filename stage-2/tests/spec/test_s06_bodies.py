@@ -35,9 +35,11 @@ def not_integer(low, high=None):
 
 R1 = {"introduced": "1.0.0", "fixed": "2.0.0"}
 FIELDS = {
-    "releases": {"ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "version": NOT_VERSION, "day": not_integer(0)},
+    "releases": {"ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "version": NOT_VERSION,
+                 "day": not_integer(0)},
     "advisories": {
-        "advisory_id": NOT_ID, "ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "severity": not_integer(0, 100),
+        "advisory_id": NOT_ID, "ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME,
+        "severity": not_integer(0, 100),
         "likelihood": not_integer(0, 1000), "day": not_integer(0),
         "ranges": [None, 1, "x", {}, [], [R1] * 11, [None], ["1.0.0"], [[]], [{}],
                    [{"introduced": "1.0.0"}], [{"fixed": "1.0.0"}], [{**R1, "extra": 1}],
