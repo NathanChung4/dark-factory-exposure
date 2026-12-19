@@ -35,7 +35,7 @@ func (b *board) reuse(a *assignment, at int, roots func(to int) bool) []step {
 			continue
 		}
 		for _, p := range picks {
-			i, runs := a.shape.local[p.pkg]
+			i, runs := a.shape.of(p)
 			if runs && a.to[i] < 0 && a.shape.vars[i].state != nil && p.to >= a.shape.vars[i].move.next {
 				a.set(i, p.to)
 			}

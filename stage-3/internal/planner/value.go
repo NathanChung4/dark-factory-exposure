@@ -41,6 +41,7 @@ type member struct {
 	fixBy map[string]int64 // fix-by days of its open exposures, by advisory
 	wait  float64          // days it would otherwise wait for another chance
 	gains []float64        // per release, its gain, kept once worked out
+	stake []float64        // per advisory held, what closing it saves, likewise
 }
 
 // worth is gain, worked out once for each release: offers of several upgrades
@@ -97,19 +98,32 @@ func (m *member) weight() float64 {
 // closingValue is the weight per unit of criticality that the move saves over
 // the days it would otherwise wait, counting the days past a fix-by day.
 func (m *member) closingValue(target int, day int64) float64 {
-	p, after := m.state, m.state.cover[target]
+	if m.stake == nil {
+		m.stake = m.stakes(day)
+	}
+	after := m.state.cover[target]
 	var value float64
 	for i := range m.move.held.all() {
-		if after.has(i) {
-			continue
+		if !after.has(i) {
+			value += m.stake[i]
 		}
+	}
+	return value - m.openingValue(target)
+}
+
+// stakes is, for each advisory the member is exposed to, what closing it saves:
+// the same whichever release closes it.
+func (m *member) stakes(day int64) []float64 {
+	p := m.state
+	stake := make([]float64, len(p.advisories))
+	for i := range m.move.held.all() {
 		late := 0.0
 		if due, ok := m.fixBy[p.advisories[i].ID]; ok {
 			late = math.Min(m.wait, math.Max(0, float64(day-due)+m.wait-1))
 		}
-		value += p.weights[i] * (m.wait + (overdueFactor-1)*late)
+		stake[i] = p.weights[i] * (m.wait + (overdueFactor-1)*late)
 	}
-	return value - m.openingValue(target)
+	return stake
 }
 
 // openingValue is what the exposures the move would open add over the same days.

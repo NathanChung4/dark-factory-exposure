@@ -76,6 +76,7 @@ func expectedWeight(a *Advisory, day int64, delay float64) float64 {
 
 // packageState is what the planner knows about one package.
 type packageState struct {
+	num        int               // the package's place among those with releases
 	releases   []Release         // oldest first
 	advisories []*Advisory       // by id
 	weights    []float64         // expected weight of each advisory
@@ -110,7 +111,7 @@ type move struct {
 func newCatalog(in *Input) (map[version.Package]*packageState, map[version.Package]int) {
 	catalog := make(map[version.Package]*packageState, len(in.Releases))
 	for pkg, releases := range sortedReleases(in.Releases) {
-		catalog[pkg] = &packageState{releases: releases, moves: map[string]*move{}}
+		catalog[pkg] = &packageState{num: len(catalog), releases: releases, moves: map[string]*move{}}
 	}
 	advisories := make([]*Advisory, len(in.Advisories))
 	for i := range in.Advisories {

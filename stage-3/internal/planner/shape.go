@@ -15,6 +15,7 @@ type shape struct {
 	vars  []variable // by package
 	local map[version.Package]int
 	among []int32 // per required package, one more than its variable, or 0
+	moves []int32 // per package with releases, one more than its variable, or 0
 	still []int   // no moves, built on demand
 
 	builder *shapes
@@ -73,13 +74,14 @@ func (s *shapes) of(running map[version.Package]version.Version) *shape {
 		return found
 	}
 	made := &shape{vars: make([]variable, len(names)), local: make(map[version.Package]int, len(names)), builder: s,
-		among: make([]int32, len(s.required))}
+		among: make([]int32, len(s.required)), moves: make([]int32, len(s.catalog))}
 	for i, pkg := range names {
 		v := variable{pkg: pkg, state: s.catalog[pkg], running: running[pkg], at: -1, single: unset, id: -1}
 		if id, named := s.required[pkg]; named {
 			v.id, made.among[id] = id, int32(i+1)
 		}
 		if v.state != nil {
+			made.moves[v.state.num] = int32(i + 1)
 			v.move = v.state.from(v.running)
 			if at := v.move.next - 1; at >= 0 && v.state.releases[at].Version.Compare(v.running) == 0 {
 				v.at, v.needs = at, v.state.needs[at]
@@ -121,6 +123,13 @@ func (s *shape) join() {
 // run the required package.
 func (s *shape) on(n *need) int { return int(s.among[n.id]) - 1 }
 
+// of returns the variable that the pick would move, and false when the
+// deployment does not run its package.
+func (s *shape) of(p pick) (int, bool) {
+	at := int(s.moves[p.num]) - 1
+	return at, at >= 0
+}
+
 // step is one upgrade of a set: a variable and the release it moves to.
 type step struct{ at, to int }
 
@@ -131,6 +140,9 @@ type assignment struct {
 	moved []int    // the variables that move, in the order chosen
 	asked []window // per variable, what the moves ask of it, worked out on demand
 	fresh bitset   // the variables whose window still holds
+	// checks counts what allows, flaws and the window have looked at, for the
+	// planner to limit the time it spends on them.
+	checks int
 }
 
 // window is the releases of a variable that the moves made accept: those from
@@ -187,11 +199,13 @@ func (a *assignment) askedOf(at int) *window {
 	id := a.shape.vars[at].id
 	*w = window{hi: math.MaxInt}
 	for i := range a.shape.near[at].all() {
+		a.checks++
 		if a.to[i] < 0 {
 			continue
 		}
 		w.near = true
 		needs := a.shape.vars[i].state.needs[a.to[i]]
+		a.checks += len(needs)
 		for k := range needs {
 			if needs[k].id == id {
 				w.lo, w.hi = max(w.lo, needs[k].lo), min(w.hi, needs[k].hi)
@@ -238,6 +252,7 @@ func (a *assignment) flaws(since int, yield func(flaw) bool) {
 	for _, i := range a.moved[since:] {
 		v := &a.shape.vars[i]
 		needs := v.state.needs[a.to[i]]
+		a.checks += len(needs) + len(v.users)
 		for k := range needs {
 			if on := a.shape.on(&needs[k]); (on < 0 || !a.holds(&needs[k], on)) && !yield(flaw{i, on, needs[k]}) {
 				return
@@ -254,6 +269,7 @@ func (a *assignment) flaws(since int, yield func(flaw) bool) {
 	}
 	for _, i := range a.moved[:since] {
 		needs := a.shape.vars[i].state.needs[a.to[i]]
+		a.checks += len(needs)
 		for k := range needs {
 			if on := a.shape.on(&needs[k]); on >= 0 && slices.Contains(a.moved[since:], on) && !a.holds(&needs[k], on) && !yield(flaw{i, on, needs[k]}) {
 				return
@@ -276,6 +292,7 @@ func (a *assignment) valid(since int) bool {
 // allows reports whether rule 3 allows one more upgrade, of a package that does
 // not move yet.
 func (a *assignment) allows(at, to int) bool {
+	a.checks++
 	w := a.askedOf(at)
 	if !w.near {
 		// Moves elsewhere have no say.
@@ -290,6 +307,7 @@ func (a *assignment) allows(at, to int) bool {
 func (a *assignment) accepts(at, to int) bool {
 	v := &a.shape.vars[at]
 	needs := v.state.needs[to]
+	a.checks += len(needs) + len(v.users)
 	for k := range needs {
 		if on := a.shape.on(&needs[k]); on < 0 || !a.holds(&needs[k], on) {
 			return false
