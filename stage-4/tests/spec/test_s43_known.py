@@ -1,5 +1,6 @@
 """Stage 4, Reading what was known: a day as the service knew it at the end of a later one."""
 import json
+import random
 
 import pytest
 
@@ -7,6 +8,7 @@ from model import Both, Play
 from support import (FEED, OPS, SCANNER, deployment, fleet, kill_and_start, like, ok, refused,
                      team_token, together)
 from test_s33_as_of import BAD, shown
+from test_s41_moments import tight
 from versions import WREN
 
 T1, T2 = team_token("t1"), team_token("t2")
@@ -86,6 +88,47 @@ def test_days_after_the_last_request_known(svc, seed):
         played.day += played.rng.choice([0, 0, 1, 6])
     for known in range(played.model.day + 1):
         played.compare_past(range(known + 1), known=known)
+
+
+def every_summary(both):
+    """The summary of now and of every pair of days, all asked for at the same time."""
+    svc, model = both.svc, both.model
+    asked = [{}] + [{"as_of": day, **more} for day in range(model.day + 1)
+                    for more in ({}, *({"known": k} for k in range(day, model.day + 1)))]
+    for when, answer in zip(asked, together([lambda w=w: svc.summary(**w) for w in asked])):
+        want = model.summary(when.get("as_of"), when.get("known"))
+        assert {k: answer[k] for k in want} == want, when
+
+
+def test_no_summary_outlives_a_change(both):
+    """Every summary is read before and after each change, so none may be repeated once a
+    change has altered its day: one of that day, a late scan, or a flag of earlier days."""
+    for change in (
+            lambda: both.scan("d1", OLD, 1), lambda: both.scan("d2", OLD, 1),
+            lambda: both.scan("d1", NEW, 6), lambda: both.scan("d1", OLD, 6),
+            lambda: both.scan("d2", NEW, 3), lambda: both.scan("d1", NEW, 2),
+            lambda: both.scan("d2", OLD, 5), lambda: both.flag("A1", 8, since=4),
+            lambda: both.advise("A2", LIBZ, [(None, "2.0.0")], 70),
+            lambda: both.amend("A1", 8, severity=40), lambda: both.change("d2", 8, criticality=5),
+            lambda: both.accept("d2", "A2", 9, 8), lambda: both.scan("d1", OLD, 7),
+            lambda: both.flag("A2", 9), lambda: both.amend("A2", 9, [("2.0.0", None)]),
+            lambda: both.plan(5), lambda: both.scan("d1", NEW, 10),
+            lambda: both.withdraw("A1", 10), lambda: both.release(LIBZ, "3.0.0", day=12),
+            lambda: both.yank(LIBZ, "3.0.0", 12), lambda: both.scan("d2", NEW, 11)):
+        every_summary(both)
+        change()
+        every_summary(both)
+    days = both.model.day
+    ok(both.svc.reset(fleet()), 204)                 # nor a reset
+    for day in (0, None):
+        answer = both.svc.summary(**({} if day is None else {"as_of": day}))
+        assert (answer["day"], answer["open_exposures"], answer["risk"]) == (0, 0, 0)
+    assert days == 12
+
+
+@pytest.mark.parametrize("seed", range(4320, 4326))
+def test_summaries_after_every_random_change(both, seed):
+    tight(both, random.Random(seed), 60, (0, 0, 0, 0, 0, 1, 2), lambda: every_summary(both))
 
 
 def test_a_late_scan_was_not_known(both):

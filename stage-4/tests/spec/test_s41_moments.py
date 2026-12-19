@@ -240,9 +240,10 @@ def test_exploited_since_earlier_days(both):
 
 # --- random histories --------------------------------------------------------------------
 
-def tight(both, rng, events, gaps=(0, 0, 0, 0, 1, 1, 2, 4)):
+def tight(both, rng, events, gaps=(0, 0, 0, 0, 1, 1, 2, 4), after=lambda: None):
     """Few versions, packages and deployments and many events, so that they meet at the same
-    moments: scans on the day and late, amendments, withdrawals, flags and acceptances."""
+    moments: scans on the day and late, amendments, withdrawals, flags and acceptances. `after`
+    is called after each."""
     model = both.model
     pool = [LIBZ, (PLAIN, "libz")]
     texts = {p: ("1.0.0", "2.0.0", "3.0.0") for p in pool}
@@ -291,6 +292,7 @@ def tight(both, rng, events, gaps=(0, 0, 0, 0, 1, 1, 2, 4)):
             d, a = rng.choice(sorted(model.open))
             both.accept(d, a, day + rng.choice([0, 1, 3, 9]), day)
         like(both.svc.exposures(), model.exposures())
+        after()
 
 
 @pytest.mark.parametrize("seed", range(4100, 4112))
