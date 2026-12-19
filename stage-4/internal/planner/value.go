@@ -39,9 +39,11 @@ type member struct {
 	state *packageState
 	move  *move
 	fixBy map[string]int64 // fix-by days of its open exposures, by advisory
-	wait  float64          // days it would otherwise wait for another chance
-	gains []float64        // per release, its gain, kept once worked out
-	stake []float64        // per advisory held, what closing it saves, likewise
+	// The last day of the acceptances that cover today, by advisory number.
+	accepted map[int]int64
+	wait     float64   // days it would otherwise wait for another chance
+	gains    []float64 // per release, its gain, kept once worked out
+	stake    []float64 // per advisory held, what closing it saves, likewise
 }
 
 // worth is gain, worked out once for each release: offers of several upgrades
@@ -70,7 +72,7 @@ func (b *board) gain(m *member, target int) float64 {
 			value *= pendingDiscount
 		}
 	} else {
-		value = -m.openingValue(target)
+		value = -m.openingValue(target, day)
 	}
 	return (value + m.aheadValue(target, day)) * float64(m.d.Criticality)
 }
@@ -86,11 +88,13 @@ func (d *Deployment) nextAvailable(day int64) int64 {
 	return next
 }
 
-// weight is that of the exposures the deployment has to the package.
+// weight is that of the exposures the deployment has to the package today.
 func (m *member) weight() float64 {
 	var sum float64
 	for i := range m.move.held.all() {
-		sum += m.state.weights[i]
+		if _, accepted := m.accepted[i]; !accepted {
+			sum += m.state.weights[i]
+		}
 	}
 	return sum * float64(m.d.Criticality)
 }
@@ -108,7 +112,17 @@ func (m *member) closingValue(target int, day int64) float64 {
 			value += m.stake[i]
 		}
 	}
-	return value - m.openingValue(target)
+	return value - m.openingValue(target, day)
+}
+
+// days counts the days of the wait on which an exposure to advisory number i
+// would weigh: those after the acceptance that covers today, if one does.
+func (m *member) days(i int, day int64) float64 {
+	until, accepted := m.accepted[i]
+	if !accepted {
+		return m.wait
+	}
+	return math.Max(0, m.wait-float64(until-day+1))
 }
 
 // stakes is, for each advisory the member is exposed to, what closing it saves:
@@ -117,21 +131,22 @@ func (m *member) stakes(day int64) []float64 {
 	p := m.state
 	stake := make([]float64, len(p.advisories))
 	for i := range m.move.held.all() {
-		late := 0.0
+		// Accepted days come first and overdue ones last.
+		days, late := m.days(i, day), 0.0
 		if due, ok := m.fixBy[p.advisories[i].ID]; ok {
-			late = math.Min(m.wait, math.Max(0, float64(day-due)+m.wait-1))
+			late = math.Min(days, math.Max(0, float64(day-due)+m.wait-1))
 		}
-		stake[i] = p.weights[i] * (m.wait + (overdueFactor-1)*late)
+		stake[i] = p.weights[i] * (days + (overdueFactor-1)*late)
 	}
 	return stake
 }
 
 // openingValue is what the exposures the move would open add over the same days.
-func (m *member) openingValue(target int) float64 {
+func (m *member) openingValue(target int, day int64) float64 {
 	var value float64
 	for i := range m.state.cover[target].all() {
 		if !m.move.held.has(i) {
-			value += m.state.weights[i] * m.wait
+			value += m.state.weights[i] * m.days(i, day)
 		}
 	}
 	return value
@@ -145,7 +160,8 @@ func (m *member) leavesFixPending(target int, day, pendingDays int64) bool {
 	unreleased := func(r version.Range) bool { return r.Fixed != nil && r.Fixed.Compare(newest) > 0 }
 	for i := range m.move.held.all() {
 		a := p.advisories[i]
-		if p.cover[target].has(i) && day-a.PublishedDay <= pendingDays && slices.ContainsFunc(a.Ranges, unreleased) {
+		_, accepted := m.accepted[i]
+		if !accepted && p.cover[target].has(i) && day-a.PublishedDay <= pendingDays && slices.ContainsFunc(a.Ranges, unreleased) {
 			return true
 		}
 	}

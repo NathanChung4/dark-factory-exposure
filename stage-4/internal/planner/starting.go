@@ -22,8 +22,8 @@ func closingAllowance(lists int) allowance {
 	return allowance{max(leastClosingWork, closingWork-lists*listWork)}
 }
 
-// StartingPolicy is the starting policy of the specification (§14, as stage 3
-// has it): the baseline our planner is measured against.
+// StartingPolicy is the starting policy of the specification (§14, as stages 3
+// and 4 have it): the baseline our planner is measured against.
 func StartingPolicy(in Input) []Upgrade {
 	w := newWalk(in)
 	for {
@@ -90,12 +90,12 @@ func newWalk(in Input) *walk {
 	units := map[string]*walker{}
 	for _, e := range in.Exposures {
 		d, a := deployments[e.DeploymentID], advisories[e.AdvisoryID]
-		if d == nil || a == nil || !d.available(in.Day) {
+		if d == nil || a == nil || !d.available(in.Day) || e.accepted(in.Day) {
 			continue
 		}
 		unit := units[d.ID]
 		if unit == nil {
-			unit = &walker{id: d.ID, a: newAssignment(shapes.of(d.Packages))}
+			unit = &walker{id: d.ID, a: newAssignment(shapes.of(d.Packages, nil))}
 			units[d.ID] = unit
 			for pkg := range d.Packages {
 				w.running[pkg] = append(w.running[pkg], unit)
@@ -105,8 +105,7 @@ func newWalk(in Input) *walk {
 		if !runs || unit.a.shape.vars[at].state == nil {
 			continue
 		}
-		number, known := slices.BinarySearchFunc(unit.a.shape.vars[at].state.advisories, a.ID,
-			func(other *Advisory, id string) int { return cmp.Compare(other.ID, id) })
+		number, known := unit.a.shape.vars[at].state.number(a.ID)
 		if !known {
 			continue
 		}

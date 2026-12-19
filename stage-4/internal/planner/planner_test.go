@@ -86,6 +86,17 @@ func opened(in Input) []Exposure {
 
 var everyDay = []int64{0, 1, 2, 3, 4, 5, 6}
 
+// accept has a third of the exposures accepted, some until yesterday, which is
+// to say no longer.
+func accept(r *rand.Rand, in *Input) {
+	for i := range in.Exposures {
+		if r.IntN(3) == 0 {
+			until := in.Day - 1 + r.Int64N(8)
+			in.Exposures[i].AcceptedUntil = &until
+		}
+	}
+}
+
 func TestStartingPolicy(t *testing.T) {
 	exploited := int64(3)
 	in := Input{
@@ -323,7 +334,7 @@ func checkRules(t *testing.T, in Input, plan []Upgrade) {
 	}
 	for _, e := range in.Exposures {
 		d := deployments[e.DeploymentID]
-		if !d.available(in.Day) || planned[pair{e.DeploymentID, e.Package}] {
+		if !d.available(in.Day) || e.accepted(in.Day) || planned[pair{e.DeploymentID, e.Package}] {
 			continue
 		}
 		for _, a := range in.Advisories {
@@ -344,6 +355,9 @@ func TestPlansObeyTheRules(t *testing.T) {
 	for seed := range uint64(4000) {
 		r := rand.New(rand.NewPCG(seed, 1))
 		in := fleet(r, 1+r.IntN(12), 1+r.IntN(6), 1+r.IntN(8), r.IntN(25))
+		if seed%2 == 0 {
+			accept(r, &in)
+		}
 		switch seed % 7 {
 		case 0:
 			in.Slots = 0

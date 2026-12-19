@@ -121,12 +121,25 @@ func newBoard(in *Input) *board {
 // seat lays out the deployments the plan may upgrade.
 func (b *board) seat(in *Input, shapes *shapes) {
 	fixBy := make(map[pair]map[string]int64, len(in.Exposures))
+	accepted := map[pair]map[string]int64{}             // the last day, by advisory
+	waived := map[string]map[version.Package][]string{} // per deployment, what rule 4 does not count
 	for _, e := range in.Exposures {
 		key := pair{e.DeploymentID, e.Package}
 		if fixBy[key] == nil {
 			fixBy[key] = map[string]int64{}
 		}
 		fixBy[key][e.AdvisoryID] = e.FixBy
+		if !e.accepted(b.day) {
+			continue
+		}
+		if accepted[key] == nil {
+			accepted[key] = map[string]int64{}
+		}
+		accepted[key][e.AdvisoryID] = *e.AcceptedUntil
+		if waived[e.DeploymentID] == nil {
+			waived[e.DeploymentID] = map[version.Package][]string{}
+		}
+		waived[e.DeploymentID][e.Package] = append(waived[e.DeploymentID][e.Package], e.AdvisoryID)
 	}
 	deployments := make([]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
@@ -138,13 +151,15 @@ func (b *board) seat(in *Input, shapes *shapes) {
 			continue
 		}
 		wait := float64(d.nextAvailable(b.day)-b.day) + queueDays
-		s := shapes.of(d.Packages)
+		s := shapes.of(d.Packages, waived[d.ID])
 		u := &unit{d: d, a: newAssignment(s), members: make([]*member, len(s.vars)), reach: make([][]reach, len(s.vars))}
 		for i, v := range s.vars {
 			if v.state == nil || v.move.next == len(v.state.releases) {
 				continue
 			}
-			u.members[i] = &member{d: d, state: v.state, move: v.move, fixBy: fixBy[pair{d.ID, v.pkg}], wait: wait}
+			key := pair{d.ID, v.pkg}
+			u.members[i] = &member{d: d, state: v.state, move: v.move, fixBy: fixBy[key], wait: wait,
+				accepted: v.state.byNumber(accepted[key])}
 			b.running[v.pkg] = append(b.running[v.pkg], u)
 		}
 		b.units = append(b.units, u)

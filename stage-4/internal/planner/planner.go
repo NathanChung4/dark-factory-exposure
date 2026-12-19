@@ -84,6 +84,12 @@ const (
 	overdueFactor   = 5
 )
 
+// accepted reports whether an acceptance covers the exposure on day. Rule 4
+// does not count it then, and it weighs nothing.
+func (e *Exposure) accepted(day int64) bool {
+	return e.AcceptedUntil != nil && day <= *e.AcceptedUntil
+}
+
 // available reports whether a plan for day may upgrade the deployment: its
 // windows include the day and it is not frozen.
 func (d *Deployment) available(day int64) bool {

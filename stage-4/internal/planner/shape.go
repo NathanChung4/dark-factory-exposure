@@ -31,6 +31,7 @@ type variable struct {
 	at      int      // the release it runs, -1 if it runs none of them
 	id      int      // the package's number among those required, -1 for none
 	move    *move    // nil with state
+	owed    bitset   // the advisories of those the running version is in that rule 4 counts
 	needs   []need   // of the release it runs
 	users   []user   // what the releases the others run ask of it
 	alone   bitset   // releases it may move to with no other moving, built on demand
@@ -61,13 +62,19 @@ func newShapes(catalog map[version.Package]*packageState, required map[version.P
 	return &shapes{catalog: catalog, required: required, byList: map[string]*shape{}, links: map[packages][]bitset{}, kept: map[staying]bitset{}}
 }
 
-func (s *shapes) of(running map[version.Package]version.Version) *shape {
+// of returns the shape of a deployment that runs these packages. waived names,
+// by package, the advisories rule 4 does not count for it.
+func (s *shapes) of(running map[version.Package]version.Version, waived map[version.Package][]string) *shape {
 	names := sortedPackages(running)
 	var list strings.Builder
 	for _, pkg := range names {
 		for _, part := range []string{string(pkg.Ecosystem), pkg.Name, running[pkg].Key()} {
 			list.WriteString(part)
 			list.WriteByte(0)
+		}
+		for _, id := range slices.Sorted(slices.Values(waived[pkg])) {
+			list.WriteString(id)
+			list.WriteByte(1)
 		}
 	}
 	if found, ok := s.byList[list.String()]; ok {
@@ -83,6 +90,7 @@ func (s *shapes) of(running map[version.Package]version.Version) *shape {
 		if v.state != nil {
 			made.moves[v.state.num] = int32(i + 1)
 			v.move = v.state.from(v.running)
+			v.owed = v.state.without(v.move.held, waived[pkg])
 			if at := v.move.next - 1; at >= 0 && v.state.releases[at].Version.Compare(v.running) == 0 {
 				v.at, v.needs = at, v.state.needs[at]
 			}
@@ -339,15 +347,10 @@ func (a *assignment) takes(set []step) bool {
 	return ok
 }
 
-// exposed reports whether an advisory contains the running version.
+// exposed reports whether an advisory that rule 4 counts contains the running
+// version.
 func (v *variable) exposed() bool {
-	if v.state == nil {
-		return false
-	}
-	for range v.move.held.all() {
-		return true
-	}
-	return false
+	return v.state != nil && !v.owed.empty()
 }
 
 // newest returns the newest release the variable may move to, or -1.
@@ -363,7 +366,9 @@ func (v *variable) newest() int {
 }
 
 // closes reports whether moving to the release gets out of an advisory.
-func (v *variable) closes(to int) bool { return v.move.held.exceeds(v.state.cover[to]) }
+// closes reports whether the release is outside an advisory that rule 4 wants
+// closed.
+func (v *variable) closes(to int) bool { return v.owed.exceeds(v.state.cover[to]) }
 
 // alone returns the releases rule 3 allows the variable to move to by itself.
 func (s *shape) alone(at int) bitset {

@@ -249,6 +249,39 @@ func (p *packageState) weigh(set bitset) float64 {
 	return sum
 }
 
+// number returns the advisory's place among the package's, which are by id.
+func (p *packageState) number(id string) (int, bool) {
+	return slices.BinarySearchFunc(p.advisories, id, func(a *Advisory, id string) int { return strings.Compare(a.ID, id) })
+}
+
+// without returns the set less the advisories named.
+func (p *packageState) without(set bitset, ids []string) bitset {
+	if len(ids) == 0 {
+		return set
+	}
+	set = slices.Clone(set)
+	for _, id := range ids {
+		if i, known := p.number(id); known {
+			set.remove(i)
+		}
+	}
+	return set
+}
+
+// byNumber keys by the advisories' numbers what is keyed by their ids.
+func (p *packageState) byNumber(days map[string]int64) map[int]int64 {
+	if len(days) == 0 {
+		return nil
+	}
+	numbered := make(map[int]int64, len(days))
+	for id, day := range days {
+		if i, known := p.number(id); known {
+			numbered[i] = day
+		}
+	}
+	return numbered
+}
+
 // from describes the running version.
 func (p *packageState) from(running version.Version) *move {
 	if m, ok := p.moves[running.Key()]; ok {

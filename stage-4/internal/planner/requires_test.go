@@ -180,7 +180,7 @@ func (r referee) judge(t *testing.T, what string, plan []Upgrade) {
 	for _, e := range r.in.Exposures {
 		i := slices.IndexFunc(r.in.Deployments, func(d Deployment) bool { return d.ID == e.DeploymentID })
 		d := r.in.Deployments[i]
-		if !d.available(r.in.Day) {
+		if !d.available(r.in.Day) || e.accepted(r.in.Day) {
 			continue
 		}
 		if size := r.smallest(d, ups[d.ID], used, e); size > 0 {
@@ -302,7 +302,11 @@ func TestPlansKeepRequirementsAndLeaveNoSetBehind(t *testing.T) {
 		rounds = 2000
 	}
 	for seed := range rounds {
-		in := tangle(rand.New(rand.NewPCG(uint64(seed), 3)))
+		r := rand.New(rand.NewPCG(uint64(seed), 3))
+		in := tangle(r)
+		if seed%2 == 0 {
+			accept(r, &in)
+		}
 		judge := referee{in}
 		judge.judge(t, fmt.Sprintf("seed %d Plan", seed), Plan(in))
 		judge.judge(t, fmt.Sprintf("seed %d StartingPolicy", seed), StartingPolicy(in))
@@ -324,7 +328,7 @@ func TestTheSmallestSetIsTheSmallest(t *testing.T) {
 		shapes := newShapes(newCatalog(&in))
 		for _, e := range in.Exposures {
 			d := in.Deployments[slices.IndexFunc(in.Deployments, func(d Deployment) bool { return d.ID == e.DeploymentID })]
-			a := newAssignment(shapes.of(d.Packages))
+			a := newAssignment(shapes.of(d.Packages, nil))
 			l, has, used := newLedger(in.Slots), map[version.Package]version.Version{}, taken{}
 			// Sometimes the plan already holds an upgrade of the deployment.
 			if at := r.IntN(len(a.shape.vars)); r.IntN(2) == 0 && a.shape.vars[at].state != nil && l.left() > 0 {
