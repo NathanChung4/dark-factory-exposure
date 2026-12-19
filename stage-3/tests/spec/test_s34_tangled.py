@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+import starting_policy
 from model import Model
 from support import (FEED, OPS, REPORT, SCANNER, Service, advisory, deployment, ok, team_token,
                      together)
@@ -91,3 +92,61 @@ def test_plans_with_many_requirements(request, policy, shape, ecosystem):
     svc.close()
     REPORT.append(f"tangled, {policy}, {shape}, {ecosystem}: slowest plan {slowest:.3f} s; "
                   f"upgrades {sizes}")
+
+
+def dense(svc, seed):
+    """Four deployments of the same 8 to 12 packages of 5 to 12 releases, each release requiring
+    a few of the others within a narrow range: sets of up to twelve. Returns (model, packages)."""
+    rng = random.Random(seed)
+    count, releases, most = rng.choice([8, 10, 12]), rng.choice([5, 8, 12]), rng.choice([2, 3, 5])
+    body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
+            "deployments": [deployment(f"d{n}", "t1", 1 + n) for n in range(4)],
+            "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
+    ok(svc.reset(body), 204)
+    model = Model(body)
+    ecosystem = rng.choice([PLAIN, CRANE])
+
+    def text(n):
+        return f"1.{n}.0" if ecosystem == PLAIN else f"1.{n}"
+    names = [(ecosystem, f"p{i}") for i in range(count)]
+    for i, name in enumerate(names):
+        for n in range(releases):
+            wants = []
+            for j in rng.sample([j for j in range(count) if j != i], rng.randint(1, most)):
+                low, high = max(0, n - rng.randint(0, 3)), n + rng.randint(1, 4)
+                wants.append((f"p{j}", text(low) if low else None,
+                              text(high) if high < releases else None))
+            ok(svc.release(name, text(n), 0, requires=wants), 201)
+            model.release(name, text(n), 0, wants)
+    for n in range(8):
+        sent = advisory(f"A{n}", rng.choice(names), [(None, text(rng.randint(1, releases - 1)))],
+                        rng.randint(1, 100), 0, 0)
+        ok(svc.post("/advisories", FEED, sent), 201)
+        model.publish(sent)
+    for n in range(4):
+        running = {name: text(rng.choice([0, 0, 1])) for name in names}
+        ok(svc.scan(f"d{n}", running, 0))
+        model.scan(f"d{n}", running, 0)
+    return model, count
+
+
+@pytest.mark.parametrize("seed", [*range(40)])
+def test_dense_requirements(svc, seed):
+    """Rule 4 holds also where the only sets are large and hard to find."""
+    model, count = dense(svc, seed)
+    for day, slots in enumerate((1000, 2 * count, count // 2)):
+        plan = ok(svc.plan(day, slots), 201)["plan"]
+        model.day = day
+        model.check_plan(plan, day, slots)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5, 20])
+def test_the_policy_takes_the_fewest_of_dense_requirements(starting, seed):
+    """"adds such a set with the fewest upgrades", also where sets are large."""
+    svc = Service(starting)
+    model, count = dense(svc, seed)
+    for day, slots in enumerate((1000, count)):
+        plan = ok(svc.plan(day, slots), 201)["plan"]
+        model.day = day
+        starting_policy.check(model, plan)
+    svc.close()
