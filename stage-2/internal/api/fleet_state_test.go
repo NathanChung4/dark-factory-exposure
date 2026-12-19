@@ -2,6 +2,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -183,7 +184,9 @@ func TestExportImportAndRestart(t *testing.T) {
 		strings.Replace(exported, `"risk"`, `"r"`, 1) + " x",
 		strings.Replace(exported, `"criticality":3`, `"criticality":4`, 1),
 		strings.Replace(exported, `"format"`, `"extra":1,"format"`, 1),
-		strings.Replace(exported, `"status":201`, `"status":200`, 1),
+		strings.Replace(exported, `"replies":["`, `"replies":["A`, 1),
+		strings.Replace(exported, `"planned_days":[7]`, `"planned_days":[8]`, 1),
+		strings.Replace(exported, "exposure-state-2", "exposure-state-1", 1),
 	} {
 		other.refused(422, "validation_failed", "POST", "/_test/import", "", "", document)
 	}
@@ -208,4 +211,43 @@ func TestExportImportAndRestart(t *testing.T) {
 	if again := s.get(200, "/_test/export", ""); again != exported {
 		t.Fatalf("export differs after restart:\n%s\n%s", again, exported)
 	}
+}
+
+// Replies are kept compressed, many to a block: a retry must get its own bytes
+// back from a finished block and from the one still being filled.
+func TestRetriesFromManyBlocksOfReplies(t *testing.T) {
+	s := exposed(t)
+	const releases = 1500 // several blocks, and part of another
+	answers := make([]string, releases)
+	release := func(s *service, i int) string {
+		body := fmt.Sprintf(`{"package":"p%d","version":"1.0.0","day":6}`, i)
+		return s.expect(201, "POST", "/releases", "feed", fmt.Sprintf("many-%d", i), body)
+	}
+	for i := range answers {
+		answers[i] = release(s, i)
+	}
+	check := func(what string, s *service) {
+		t.Helper()
+		for i, want := range answers {
+			if got := release(s, i); got != want {
+				t.Fatalf("%s: retry %d got %s, want %s", what, i, got, want)
+			}
+		}
+	}
+	check("running", s)
+	exported := s.get(200, "/_test/export", "")
+	if got := strings.Count(exported[strings.Index(exported, `"replies":`):], `","`); got < 2 {
+		t.Fatalf("%d blocks after the first, want several", got)
+	}
+
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", exported)
+	check("imported", other)
+	if again := other.get(200, "/_test/export", ""); again != exported {
+		t.Fatal("an imported service exports something else")
+	}
+	other.restart()
+	check("imported and restarted", other)
+	s.restart()
+	check("restarted", s)
 }

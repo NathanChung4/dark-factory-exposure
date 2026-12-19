@@ -10,8 +10,7 @@ import (
 
 // Planned reports whether the day already has its plan.
 func (s *State) Planned(day int64) bool {
-	_, ok := s.plans[day]
-	return ok
+	return s.planned[day]
 }
 
 // PlanInput gathers what a plan for the day is decided from. Lists are in a

@@ -11,7 +11,7 @@ type Change struct {
 	Exploited string     `json:"exploited,omitempty"` // advisory flagged on Day
 	Scan      *Scan      `json:"scan,omitempty"`
 	Amendment *Amendment `json:"amendment,omitempty"`
-	Plan      *Plan      `json:"plan,omitempty"` // as decided, never recomputed
+	Planned   bool       `json:"planned,omitempty"` // Day has its plan
 	Yank      *Release   `json:"yank,omitempty"`
 	Freeze    *Freeze    `json:"freeze,omitempty"`
 }
@@ -65,8 +65,8 @@ func (s *State) apply(c Change) {
 		s.scan(*c.Scan)
 	case c.Amendment != nil:
 		s.amend(*c.Amendment)
-	case c.Plan != nil:
-		s.plans[c.Plan.Day] = *c.Plan
+	case c.Planned:
+		s.planned[c.Day] = true
 	case c.Yank != nil:
 		s.yank(*c.Yank)
 	case c.Freeze != nil:
