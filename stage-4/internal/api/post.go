@@ -20,12 +20,17 @@ type endpoint struct {
 	find func(state *store.State, id string) *apiError
 	// parse validates a body.
 	parse func(body any, req request) (command, *apiError)
+	// earliest is the lowest day accepted now; nil stands for the highest
+	// accepted day.
+	earliest func(state *store.State) int64
 }
 
-// request is what a body is read with: the path's id and who sent it.
+// request is what a body is read with: the path's id, who sent it and the state,
+// which must not be changed.
 type request struct {
 	id     string
 	caller store.Caller
+	state  *store.State
 }
 
 // command is a validated request, waiting for the checks that need state.
@@ -34,6 +39,14 @@ type command struct {
 	// run checks the state the request needs, applies the change and returns
 	// the response.
 	run func(tx *store.Tx) (any, *apiError)
+}
+
+// lowest is the lowest day the endpoint accepts now.
+func (e endpoint) lowest(state *store.State) int64 {
+	if e.earliest == nil {
+		return state.Day
+	}
+	return e.earliest(state)
 }
 
 // post serves an endpoint, checking in the order of the specification (§4):
@@ -79,13 +92,13 @@ func (s *Server) post(e endpoint) func(http.ResponseWriter, *http.Request, strin
 				if err != nil {
 					return nil, invalid(err.Error())
 				}
-				cmd, refusal := e.parse(value, request{id, caller})
+				cmd, refusal := e.parse(value, request{id, caller, tx.State})
 				switch {
 				case refusal != nil:
 					return nil, refusal
 				case used:
 					return nil, errKeyReuse
-				case cmd.day < tx.State.Day:
+				case cmd.day < e.lowest(tx.State):
 					return nil, errStale
 				}
 				return cmd.run(tx)

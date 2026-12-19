@@ -45,9 +45,22 @@ func asBefore(t *testing.T, exposure map[string]any) {
 	delete(exposure, "accepted_until")
 }
 
+// asBeforeAmendments removes what stage 4 adds to an advisory's record, if the
+// object is one.
+func asBeforeAmendments(t *testing.T, record map[string]any) {
+	t.Helper()
+	if _, advisory := record["published_day"]; !advisory {
+		return
+	}
+	if record["amended_day"] != nil || record["withdrawn_day"] != nil {
+		t.Errorf("an advisory changed by no one: %v", record)
+	}
+	delete(record, "amended_day")
+	delete(record, "withdrawn_day")
+}
+
 // plain parses an answer and removes each "ecosystem": "plain" from it, and
-// each "via" and "accepted_until", which is all that later stages add to what
-// stage 1 said. Stage 1 releases require nothing, so every package is its own
+// each member that later stages add to what stage 1 said. Stage 1 releases require nothing, so every package is its own
 // top level.
 func plain(t *testing.T, text string) any {
 	t.Helper()
@@ -64,6 +77,7 @@ func plain(t *testing.T, text string) any {
 					t.Errorf("a package without its ecosystem: %s", text)
 				}
 				delete(v, "ecosystem")
+				asBeforeAmendments(t, v)
 				if via, exposure := v["via"]; exposure {
 					if !reflect.DeepEqual(via, []any{v["package"]}) {
 						t.Errorf("via %v for a package nothing requires: %s", via, text)
@@ -159,8 +173,8 @@ func TestAlteredStage1DocumentIsRefused(t *testing.T) {
 	}
 }
 
-// withoutVia parses an answer and removes each "via" and "accepted_until",
-// which is all that later stages add to an answer stage 2 gave.
+// withoutVia parses an answer and removes each member that later stages add to
+// an answer stage 2 gave.
 func withoutVia(t *testing.T, text string) any {
 	t.Helper()
 	var value any
@@ -168,6 +182,9 @@ func withoutVia(t *testing.T, text string) any {
 		t.Fatal(err)
 	}
 	if answer, ok := value.(map[string]any); ok {
+		if record, ok := answer["advisory"].(map[string]any); ok {
+			asBeforeAmendments(t, record)
+		}
 		exposures, _ := answer["exposures"].([]any)
 		for _, e := range exposures {
 			delete(e.(map[string]any), "via")

@@ -3,41 +3,13 @@ package store
 import (
 	"slices"
 	"strings"
-
-	"exposure/internal/version"
 )
 
-// An exposure is one deployment exposed to one advisory. It is kept from the day
-// the deployment starts to run a version inside the advisory's ranges until the
-// day it stops, so its fix-by day is set once.
+// An exposure is one deployment exposed to one advisory, since the day its
+// present run began.
 type exposure struct {
-	Advisory string `json:"advisory_id"`
-	Opened   int64  `json:"opened_day"`
-	FixBy    int64  `json:"fix_by"`
-}
-
-type advisory struct {
-	doc    Advisory
-	pkg    version.Package
-	ranges []version.Range
-}
-
-func newAdvisory(doc Advisory) *advisory {
-	id := packageID(doc.Ecosystem, doc.Package)
-	doc.Ecosystem = string(id.Ecosystem)
-	a := &advisory{doc: doc, pkg: id, ranges: make([]version.Range, len(doc.Ranges))}
-	for i, r := range doc.Ranges {
-		a.ranges[i] = version.Range{Introduced: bound(id.Ecosystem, r.Introduced), Fixed: bound(id.Ecosystem, r.Fixed)}
-	}
-	return a
-}
-
-func bound(ecosystem version.Ecosystem, text *string) *version.Version {
-	if text == nil {
-		return nil
-	}
-	v := mustParse(ecosystem, *text)
-	return &v
+	Advisory string
+	Opened   int64
 }
 
 // fixDays is how long an exposure of this severity may stay open (§9).
@@ -54,62 +26,98 @@ func fixDays(severity int64) int64 {
 	}
 }
 
-func (a *advisory) open(day int64) exposure {
-	return exposure{Advisory: a.doc.ID, Opened: day, FixBy: day + fixDays(a.doc.Severity)}
-}
-
-// covers reports whether running its package at v, if it runs at all, is an
-// exposure to the advisory.
-func (a *advisory) covers(v version.Version, runs bool) bool {
-	return runs && version.Inside(v, a.ranges)
-}
-
 func findExposure(list []exposure, advisoryID string) (int, bool) {
 	return slices.BinarySearchFunc(list, advisoryID, func(e exposure, id string) int {
 		return strings.Compare(e.Advisory, id)
 	})
 }
 
-func (s *State) publish(doc Advisory) {
-	a := newAdvisory(doc)
-	s.advisories[doc.ID] = a
-	s.byPackage[a.pkg] = append(s.byPackage[a.pkg], a)
-	for _, d := range s.deployments {
-		v, runs := d.running[a.pkg]
-		if a.covers(v, runs) {
-			i, _ := findExposure(d.exposures, doc.ID)
-			d.exposures = slices.Insert(d.exposures, i, a.open(s.Day))
-			d.history.opened(a, s.Day)
-		}
-	}
+// covering is the advisories that cover something in a list of packages.
+type covering struct {
+	list []*advisory // in the order of the packages
+	has  map[*advisory]bool
 }
 
-// scan replaces what a deployment runs, closing the exposures that no longer
-// hold and opening the new ones. One that goes on holding is left as it was.
-func (s *State) scan(scan Scan) {
-	d := s.deployments[scan.DeploymentID]
-	d.installed = s.installs.intern(scan.Packages)
-	d.running = d.installed.packages()
-	day := s.Day
-	d.lastScan = &day
-	d.history.scanned(day, d.installed)
-
-	var next []exposure
-	for id, v := range d.running {
-		for _, a := range s.byPackage[id] {
-			if !a.covers(v, true) {
-				continue
-			}
-			if i, open := findExposure(d.exposures, a.doc.ID); open {
-				next = append(next, d.exposures[i])
-			} else {
-				next = append(next, a.open(day))
-				d.history.opened(a, day)
+// covering returns what exposes a deployment that runs the list at the moment.
+func (s *State) covering(list *install, moment int) covering {
+	found := covering{has: map[*advisory]bool{}}
+	for _, c := range list.parts {
+		for _, a := range s.byPackage[c.pkg] {
+			if a.covers(moment, c.version, true) {
+				found.list = append(found.list, a)
+				found.has[a] = true
 			}
 		}
 	}
-	slices.SortFunc(next, func(a, b exposure) int { return strings.Compare(a.Advisory, b.Advisory) })
-	d.exposures = next
+	return found
+}
+
+// run is an exposure beginning on a day.
+type run struct {
+	of  *advisory
+	day int64
+}
+
+// scan records what a deployment ran on day, which may be earlier than days
+// already accepted: the scan then holds until the next later one, and the runs
+// of exposures from that day on are worked out again.
+func (s *State) scan(day int64, scan Scan) {
+	d := s.deployments[scan.DeploymentID]
+	list := s.installs.intern(scan.Packages)
+	// The scan comes after every request of its day accepted before it.
+	moment := s.momentAfter(day)
+	var before covering
+	if last, ok := d.history.lastScan(day, forever); ok {
+		before = s.covering(last.list, moment)
+	}
+	at := d.history.insert(scanned{day: day, learned: s.Day, moment: len(s.changes), list: list})
+	holding := s.covering(list, moment)
+	for _, a := range holding.list {
+		if !before.has[a] {
+			d.history.start(a, day, s.Day)
+		}
+	}
+
+	// What happened on later days, in the order of days and then of acceptance.
+	later := d.history.scans[at+1:]
+	var runs []run // begun after the scan's day
+	installed := list
+	for moment < len(s.changes) || len(later) > 0 {
+		if moment < len(s.changes) && (len(later) == 0 || later[0].follows(s.changes[moment], moment)) {
+			c := s.changes[moment]
+			moment++
+			v, runsIt := installed.version(c.of.pkg)
+			holds := c.of.covers(moment, v, runsIt)
+			if holds && !holding.has[c.of] {
+				runs = append(runs, run{c.of, c.day})
+			}
+			holding.has[c.of] = holds
+		} else {
+			next := s.covering(later[0].list, moment)
+			for _, a := range next.list {
+				if !holding.has[a] {
+					runs = append(runs, run{a, later[0].day})
+				}
+			}
+			holding, installed, later = next, later[0].list, later[1:]
+		}
+	}
+	d.history.redo(day, runs, s.Day)
+	s.settle(d)
+}
+
+// settle brings what a deployment runs and its open exposures up to date with
+// its history.
+func (s *State) settle(d *deployment) {
+	last := d.history.scans[len(d.history.scans)-1]
+	d.installed, d.running, d.lastScan = last.list, last.list.packages(), &last.day
+	// A new slice: an export may still be reading the old one.
+	d.exposures = nil
+	for _, a := range s.covering(last.list, len(s.changes)).list {
+		opened, _ := d.history.opening(a).latest(s.Day, s.Day)
+		d.exposures = append(d.exposures, exposure{a.doc.ID, opened})
+	}
+	slices.SortFunc(d.exposures, func(a, b exposure) int { return strings.Compare(a.Advisory, b.Advisory) })
 }
 
 // Exposed reports whether the deployment has an open exposure to the advisory.
@@ -120,13 +128,4 @@ func (s *State) Exposed(deploymentID, advisoryID string) bool {
 	}
 	_, open := findExposure(d.exposures, advisoryID)
 	return open
-}
-
-// Advisory returns a published advisory.
-func (s *State) Advisory(id string) (Advisory, bool) {
-	a, ok := s.advisories[id]
-	if !ok {
-		return Advisory{}, false
-	}
-	return a.doc, true
 }

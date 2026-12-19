@@ -20,7 +20,7 @@ func TestAdvisories(t *testing.T) {
 	} {
 		s.post(422, "/advisories", "feed", body)
 	}
-	want := `{"advisory":{"advisory_id":"A1","ecosystem":"plain","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"1.2.0"}],"severity":75,"likelihood":120,"published_day":3,"exploited_day":null}}`
+	want := `{"advisory":{"advisory_id":"A1","ecosystem":"plain","package":"libz","ranges":[{"introduced":"1.0.0","fixed":"1.2.0"}],"severity":75,"likelihood":120,"published_day":3,"exploited_day":null,"amended_day":null,"withdrawn_day":null}}`
 	if got := s.post(201, "/advisories", "feed", advisory); got != want {
 		t.Fatalf("published %s", got)
 	}

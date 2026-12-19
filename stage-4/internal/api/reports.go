@@ -35,6 +35,9 @@ func readExposures(state *store.State, caller store.Caller, r *http.Request, _ s
 		return nil, refusal
 	}
 	query.AsOf = day
+	if query.Known, refusal = known(state, values, day); refusal != nil {
+		return nil, refusal
+	}
 	// Refusals of the query come before the deployment it names (D23).
 	if values.Has("deployment_id") {
 		if refusal := visible(state, caller, query.Deployment); refusal != nil {
@@ -86,10 +89,34 @@ func asOf(state *store.State, values url.Values) (*int64, *apiError) {
 	return &asked, nil
 }
 
+// known reads the day of knowledge a read of a past day asks for, or nil when
+// it asks for none: a day from that one to the highest accepted day.
+func known(state *store.State, values url.Values, asOf *int64) (*int64, *apiError) {
+	if !values.Has("known") {
+		return nil, nil
+	}
+	if asOf == nil {
+		return nil, invalid("known needs as_of")
+	}
+	earliest := max(*asOf, state.Floor())
+	day, err := strconv.ParseUint(values.Get("known"), 10, 63)
+	if err != nil || int64(day) < earliest || int64(day) > state.Day {
+		return nil, invalid("known must be a day from " + strconv.FormatInt(earliest, 10) +
+			" to " + strconv.FormatInt(state.Day, 10))
+	}
+	asked := int64(day)
+	return &asked, nil
+}
+
 func readSummary(state *store.State, _ store.Caller, r *http.Request, _ string) (any, *apiError) {
-	day, refusal := asOf(state, r.URL.Query())
+	values := r.URL.Query()
+	day, refusal := asOf(state, values)
 	if refusal != nil {
 		return nil, refusal
 	}
-	return state.Summary(day), nil
+	knownDay, refusal := known(state, values, day)
+	if refusal != nil {
+		return nil, refusal
+	}
+	return state.Summary(day, knownDay), nil
 }

@@ -28,7 +28,7 @@ var (
 	errMethod          = refuse(http.StatusMethodNotAllowed, "method_not_allowed", "method not allowed on this path")
 	errKey             = invalid("Idempotency-Key header of 1 to 200 characters is required")
 	errKeyReuse        = conflict("idempotency_key_reuse", "the key was used for a different request")
-	errStale           = conflict("stale_time", "day is lower than the highest accepted day")
+	errStale           = conflict("stale_time", "day is too far before the highest accepted day")
 )
 
 type errorBody struct {

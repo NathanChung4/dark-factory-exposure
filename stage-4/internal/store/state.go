@@ -17,13 +17,14 @@ type State struct {
 	releases      map[version.Package]map[string]*released // by version key
 	advisories    map[string]*advisory
 	byPackage     map[version.Package][]*advisory
+	changes       []change       // to the advisories, in the order accepted
 	planned       map[int64]bool // days that have their plan
 	attempts      []Attempt      // the upgrades of recent plans, oldest first
 	acceptances   acceptances
 
 	since    int64 // the first day the past can be read for
+	floor    int64 // the last day of an imported document of an earlier stage
 	installs installs
-	past     *pastCache
 }
 
 type deployment struct {
@@ -53,7 +54,6 @@ func newState(f Fleet) *State {
 		byPackage:   map[version.Package][]*advisory{},
 		planned:     map[int64]bool{},
 		installs:    newInstalls(),
-		past:        &pastCache{},
 	}
 	for _, team := range f.Teams {
 		s.tokens.give(Caller{Role: Team, Team: team.TeamID}, team.Token)
@@ -87,6 +87,15 @@ func (s *State) DeploymentTeam(id string) (string, bool) {
 	}
 	return d.team, true
 }
+
+// lateDays is how many days before the highest accepted day a scan may be.
+const lateDays = 14
+
+// EarliestScan is the lowest day a scan may have now.
+func (s *State) EarliestScan() int64 { return max(s.Day-lateDays, s.floor) }
+
+// Floor is the lowest day of knowledge that reads can ask for.
+func (s *State) Floor() int64 { return s.floor }
 
 // sortedPackages returns the keys in ecosystem then name order.
 func sortedPackages[V any](byPackage map[version.Package]V) []version.Package {

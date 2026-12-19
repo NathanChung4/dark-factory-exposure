@@ -22,7 +22,7 @@ func (s *Server) advisories() endpoint {
 			body := c.object(value, "advisory_id", "ecosystem", "package", "ranges", "severity", "likelihood", "day")
 			day := body.day()
 			pkg := body.pkg()
-			advisory := store.Advisory{
+			published := store.Publication{
 				ID:           body.matching("advisory_id", identifier),
 				Ecosystem:    string(pkg.Ecosystem),
 				Package:      pkg.Name,
@@ -32,11 +32,11 @@ func (s *Server) advisories() endpoint {
 				PublishedDay: day,
 			}
 			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {
-				if _, ok := tx.State.Advisory(advisory.ID); ok {
+				if _, ok := tx.State.Advisory(published.ID); ok {
 					return nil, conflict("already_exists", "that advisory_id is already published")
 				}
-				tx.Apply(store.Change{Day: day, Advisory: &advisory})
-				return advisoryResponse{advisory}, nil
+				tx.Apply(store.Change{Day: day, Advisory: &published})
+				return advisoryNow(tx.State, published.ID), nil
 			}}, c.problem
 		},
 	}
@@ -82,7 +82,92 @@ func findAdvisory(state *store.State, id string) *apiError {
 	return nil
 }
 
+func advisoryNow(state *store.State, id string) advisoryResponse {
+	advisory, _ := state.Advisory(id)
+	return advisoryResponse{advisory}
+}
+
+// standingAdvisory refuses a change to an advisory that has been withdrawn.
+func standingAdvisory(state *store.State, id string) (store.Advisory, *apiError) {
+	advisory, _ := state.Advisory(id)
+	if advisory.WithdrawnDay != nil {
+		return advisory, conflict("withdrawn", "that advisory is withdrawn")
+	}
+	return advisory, nil
+}
+
+// changeAdvisory applies a change to an advisory that is still standing and
+// answers with its record.
+func changeAdvisory(tx *store.Tx, id string, change store.Change) (any, *apiError) {
+	if _, refusal := standingAdvisory(tx.State, id); refusal != nil {
+		return nil, refusal
+	}
+	tx.Apply(change)
+	return advisoryNow(tx.State, id), nil
+}
+
 func (s *Server) exploited() endpoint {
+	return endpoint{
+		allow:  store.Feed,
+		status: http.StatusOK,
+		find:   findAdvisory,
+		parse: func(value any, req request) (command, *apiError) {
+			id := req.id
+			var c check
+			body := c.object(value, "day", "since")
+			day := body.day()
+			var since *int64
+			if body.has("since") {
+				from := body.integer("since", 0, day)
+				since = &from
+			}
+			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {
+				// Withdrawn, then flagged already, then too early (D39).
+				advisory, refusal := standingAdvisory(tx.State, id)
+				switch {
+				case refusal != nil:
+					return nil, refusal
+				case advisory.ExploitedDay != nil:
+					return nil, conflict("already_exploited", "that advisory is already flagged")
+				case since != nil && *since < advisory.PublishedDay:
+					return nil, conflict("before_publication", "since is before the advisory was published")
+				}
+				return changeAdvisory(tx, id, store.Change{Day: day, Exploited: id, Since: since})
+			}}, c.problem
+		},
+	}
+}
+
+func (s *Server) advisoryAmendments() endpoint {
+	return endpoint{
+		allow:  store.Feed,
+		status: http.StatusOK,
+		find:   findAdvisory,
+		parse: func(value any, req request) (command, *apiError) {
+			id := req.id
+			advisory, _ := req.state.Advisory(id)
+			var c check
+			body := c.object(value, "day", "ranges", "severity")
+			day := body.day()
+			revision := store.Revision{AdvisoryID: id}
+			if body.has("ranges") {
+				revision.Ranges = ranges(body, version.Ecosystem(advisory.Ecosystem))
+			}
+			if body.has("severity") {
+				severity := body.integer("severity", 0, 100)
+				revision.Severity = &severity
+			}
+			if !body.has("ranges") && !body.has("severity") {
+				c.fail("name ranges, severity or both")
+			}
+			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {
+				return changeAdvisory(tx, id, store.Change{Day: day, Revision: &revision})
+			}}, c.problem
+		},
+	}
+}
+
+func (s *Server) withdrawals() endpoint {
 	return endpoint{
 		allow:  store.Feed,
 		status: http.StatusOK,
@@ -92,12 +177,8 @@ func (s *Server) exploited() endpoint {
 			var c check
 			day := c.object(value, "day").day()
 			return command{day: day, run: func(tx *store.Tx) (any, *apiError) {
-				if advisory, _ := tx.State.Advisory(id); advisory.ExploitedDay != nil {
-					return nil, conflict("already_exploited", "that advisory is already flagged")
-				}
-				tx.Apply(store.Change{Day: day, Exploited: id})
-				advisory, _ := tx.State.Advisory(id)
-				return advisoryResponse{advisory}, nil
+				revision := store.Revision{AdvisoryID: id, Withdrawn: true}
+				return changeAdvisory(tx, id, store.Change{Day: day, Revision: &revision})
 			}}, c.problem
 		},
 	}

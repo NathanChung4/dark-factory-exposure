@@ -18,7 +18,10 @@ import (
 // holds: it survives being parsed and written again by a client, while one that
 // was altered or made elsewhere does not import.
 const (
-	format = "exposure-state-3"
+	format = "exposure-state-4"
+	// stageThreeFormat is what stage 3 exported: the same, without changes to
+	// advisories.
+	stageThreeFormat = "exposure-state-3"
 	// stageTwoFormat is what stage 2 exported: the same, without the past.
 	stageTwoFormat = "exposure-state-2"
 	// stageOneFormat is what stage 1 exported: the same state, with each reply
@@ -45,7 +48,7 @@ type snapshot struct {
 	HeldTokens   []string             `json:"held_tokens"`
 	Deployments  []deploymentSnapshot `json:"deployments"`
 	Releases     []releaseSnapshot    `json:"releases"`
-	Advisories   []Advisory           `json:"advisories"`
+	Advisories   []advisorySnapshot   `json:"advisories"`
 	// Stage 1 wrote its plans whole. Only the days matter to the state: what a
 	// plan said is in the reply to the request that made it.
 	Plans       *[]Plan `json:"plans,omitempty"`
@@ -56,21 +59,46 @@ type snapshot struct {
 	Since int64    `json:"since,omitempty"`
 	Lists []string `json:"lists,omitempty"`
 
+	Floor       int64        `json:"floor,omitempty"`
 	Acceptances []Acceptance `json:"acceptances,omitempty"`
 	Attempts    []Attempt    `json:"attempts,omitempty"`
 }
 
 type deploymentSnapshot struct {
 	Deployment
-	Exposures []exposure `json:"exposures"`
-	Freezes   []freeze   `json:"freezes,omitempty"`
-	History   string     `json:"history,omitempty"` // packed historySnapshot
+	Exposures []exposureSnapshot `json:"exposures"`
+	Freezes   []freeze           `json:"freezes,omitempty"`
+	History   string             `json:"history,omitempty"` // packed historySnapshot
 }
 
-// historySnapshot is a deployment's history. A scan is its day and the position
-// of its list among the snapshot's lists.
+type exposureSnapshot struct {
+	Advisory string `json:"advisory_id"`
+	Opened   int64  `json:"opened_day"`
+	FixBy    int64  `json:"fix_by,omitempty"` // only earlier stages wrote it
+}
+
+// advisorySnapshot is an advisory as published, and what happened to it since.
+type advisorySnapshot struct {
+	Publication
+	FlaggedDay *int64          `json:"flagged_day,omitempty"`
+	Event      int             `json:"event,omitempty"` // of the publication
+	Changes    []termsSnapshot `json:"changes,omitempty"`
+}
+
+// termsSnapshot is what an advisory says after one amendment or withdrawal.
+type termsSnapshot struct {
+	Event     int     `json:"event"`
+	Day       int64   `json:"day"`
+	Ranges    []Range `json:"ranges"`
+	Severity  int64   `json:"severity"`
+	Withdrawn bool    `json:"withdrawn,omitempty"`
+}
+
+// historySnapshot is a deployment's history. A scan is its day, the position of
+// its list among the snapshot's lists and, since stage 4, the moment of the
+// advisories and the highest accepted day when it was accepted.
 type historySnapshot struct {
-	Scans    [][2]int64 `json:"scans"`
+	Scans    [][]int64  `json:"scans"`
 	Settings []setting  `json:"settings"`
 	Openings []openings `json:"openings"`
 }
@@ -171,7 +199,7 @@ func decodeDocument(data []byte) (*State, replies, error) {
 	var kept replies
 	var written [][]byte // the replies as the service writes them
 	switch doc.Format {
-	case format, stageTwoFormat:
+	case format, stageThreeFormat, stageTwoFormat:
 		kept, written, err = blockReplies(doc.Format, state, doc.Replies, doc.Digest)
 	case stageOneFormat:
 		kept, written, err = stageOneReplies(state, doc.Replies, doc.Digest)
@@ -183,7 +211,7 @@ func decodeDocument(data []byte) (*State, replies, error) {
 	if err != nil || !sameValue(data, writeDocument(doc.Format, doc.Digest, state, written)) {
 		return nil, replies{}, ErrDocument
 	}
-	restored, err := doc.State.restore(doc.Format == format)
+	restored, err := doc.State.restore(doc.Format)
 	if err != nil {
 		return nil, replies{}, ErrDocument
 	}
@@ -251,10 +279,11 @@ func (s *State) snapshot() snapshot {
 		HeldTokens:   slices.Sorted(maps.Keys(s.tokens.held)),
 		Deployments:  []deploymentSnapshot{},
 		Releases:     []releaseSnapshot{},
-		Advisories:   []Advisory{},
+		Advisories:   []advisorySnapshot{},
 		PlannedDays:  slices.Sorted(maps.Keys(s.planned)),
 		Since:        s.since,
 		Lists:        s.installs.log.current()(),
+		Floor:        s.floor,
 		Acceptances:  s.acceptances.all,
 		Attempts:     s.attempts,
 	}
@@ -266,8 +295,12 @@ func (s *State) snapshot() snapshot {
 	slices.SortFunc(shot.Teams, func(a, b TeamToken) int { return cmp.Compare(a.TeamID, b.TeamID) })
 	for _, id := range s.deploymentIDs {
 		d := s.deployments[id]
+		open := make([]exposureSnapshot, len(d.exposures))
+		for i, e := range d.exposures {
+			open[i] = exposureSnapshot{Advisory: e.Advisory, Opened: e.Opened}
+		}
 		shot.Deployments = append(shot.Deployments, deploymentSnapshot{
-			d.document(s.at(d, nil)), d.exposures, d.freezes, d.history.pack(),
+			d.document(s.at(d, s.reading(nil, nil))), open, d.freezes, d.history.pack(),
 		})
 	}
 	for _, id := range sortedPackages(s.releases) {
@@ -277,18 +310,88 @@ func (s *State) snapshot() snapshot {
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.advisories)) {
-		shot.Advisories = append(shot.Advisories, s.advisories[id].doc)
+		shot.Advisories = append(shot.Advisories, s.advisories[id].snapshot())
 	}
 	return shot
+}
+
+func (a *advisory) snapshot() advisorySnapshot {
+	published := a.terms[0]
+	shot := advisorySnapshot{Publication: a.doc.Publication, Event: published.event}
+	shot.Ranges, shot.Severity = published.written, published.severity
+	if a.doc.ExploitedDay != nil {
+		shot.FlaggedDay = &a.flagged
+	}
+	for _, t := range a.terms[1:] {
+		shot.Changes = append(shot.Changes, termsSnapshot{t.event, t.day, t.written, t.severity, t.ranges == nil})
+	}
+	return shot
+}
+
+// restoreAdvisories puts back the advisories and the order of the changes to
+// them. Stage 3 and before had publications only, in no order but that of days.
+func (s *State) restoreAdvisories(shots []advisorySnapshot, numbered bool) error {
+	if !numbered {
+		shots = slices.Clone(shots)
+		slices.SortStableFunc(shots, func(a, b advisorySnapshot) int { return cmp.Compare(a.PublishedDay, b.PublishedDay) })
+		for i := range shots {
+			shots[i].Event = i
+		}
+	}
+	total := 0
+	for _, shot := range shots {
+		total += 1 + len(shot.Changes)
+	}
+	s.changes = make([]change, total)
+	put := func(a *advisory, t terms) error {
+		if t.event < 0 || t.event >= total || s.changes[t.event].of != nil {
+			return ErrDocument
+		}
+		s.changes[t.event] = change{t.day, a}
+		a.terms = append(a.terms, t)
+		return nil
+	}
+	for _, shot := range shots {
+		id := packageID(shot.Ecosystem, shot.Package)
+		a := &advisory{doc: Advisory{Publication: shot.Publication}, pkg: id}
+		a.doc.Ecosystem = string(id.Ecosystem)
+		if shot.ExploitedDay != nil {
+			a.flagged = *shot.ExploitedDay
+		}
+		if shot.FlaggedDay != nil {
+			a.flagged = *shot.FlaggedDay
+		}
+		s.advisories[shot.ID] = a
+		s.byPackage[id] = append(s.byPackage[id], a)
+		published := terms{shot.Event, shot.PublishedDay, shot.Ranges, parseRanges(id.Ecosystem, shot.Ranges), shot.Severity}
+		if err := put(a, published); err != nil {
+			return err
+		}
+		for _, c := range shot.Changes {
+			day := c.Day
+			next := terms{event: c.Event, day: day, written: c.Ranges, severity: c.Severity}
+			if c.Withdrawn {
+				a.doc.WithdrawnDay = &day
+			} else {
+				next.ranges = parseRanges(id.Ecosystem, c.Ranges)
+				a.doc.AmendedDay = &day
+				a.doc.Ranges, a.doc.Severity = c.Ranges, c.Severity
+			}
+			if err := put(a, next); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // pack returns the history as an export writes it. The caller must hold the
 // store's export lock, since it remembers the result.
 func (h *history) pack() string {
 	if h.packed == "" {
-		shot := historySnapshot{Scans: make([][2]int64, len(h.scans)), Settings: h.settings, Openings: h.openings}
+		shot := historySnapshot{Scans: make([][]int64, len(h.scans)), Settings: h.settings, Openings: h.openings}
 		for i, scan := range h.scans {
-			shot.Scans[i] = [2]int64{scan.day, int64(scan.list.index)}
+			shot.Scans[i] = []int64{scan.day, int64(scan.list.index), int64(scan.moment), scan.learned}
 		}
 		data, err := json.Marshal(shot)
 		if err != nil {
@@ -309,12 +412,15 @@ func (s *State) unpackHistory(block string) (history, error) {
 		return history{}, err
 	}
 	h := history{settings: shot.Settings, openings: shot.Openings, packed: block}
-	h.scans = make([]scanDay, len(shot.Scans))
+	h.scans = make([]scanned, len(shot.Scans))
 	for i, scan := range shot.Scans {
-		if scan[1] < 0 || scan[1] >= int64(len(s.installs.all)) {
+		if (len(scan) != 2 && len(scan) != 4) || scan[1] < 0 || scan[1] >= int64(len(s.installs.all)) {
 			return history{}, ErrDocument
 		}
-		h.scans[i] = scanDay{scan[0], s.installs.all[scan[1]]}
+		h.scans[i] = scanned{day: scan[0], learned: scan[0], list: s.installs.all[scan[1]]}
+		if len(scan) == 4 {
+			h.scans[i].moment, h.scans[i].learned = int(scan[2]), scan[3]
+		}
 	}
 	for i := range h.openings {
 		if h.openings[i].of = s.advisories[h.openings[i].Advisory]; h.openings[i].of == nil {
@@ -324,9 +430,12 @@ func (s *State) unpackHistory(block string) (history, error) {
 	return h, nil
 }
 
-// restore rebuilds the state of a snapshot the digest has vouched for. One
-// without the past, from an earlier stage, can be read from its last day on.
-func (shot snapshot) restore(withPast bool) (*State, error) {
+// restore rebuilds the state of a snapshot the digest has vouched for, written
+// in the given format. One without the past, from stage 2 or before, can be read
+// from its last day on; after one from any earlier stage, no scan can be dated
+// before its last day.
+func (shot snapshot) restore(written string) (*State, error) {
+	withPast := written == format || written == stageThreeFormat
 	s := newState(Fleet{
 		Teams:        shot.Teams,
 		FeedToken:    shot.FeedToken,
@@ -337,6 +446,10 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 	s.since = shot.Since
 	if !withPast {
 		s.since = shot.Day
+	}
+	s.floor = shot.Floor
+	if written != format {
+		s.floor = shot.Day
 	}
 	for _, token := range shot.HeldTokens {
 		s.tokens.held[token] = true
@@ -349,8 +462,8 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 			s.yank(yank)
 		}
 	}
-	for _, a := range shot.Advisories {
-		s.publish(a)
+	if err := s.restoreAdvisories(shot.Advisories, written == format); err != nil {
+		return nil, err
 	}
 	if err := s.installs.load(shot.Lists); err != nil {
 		return nil, err
@@ -362,8 +475,10 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 			criticality: d.Criticality,
 			windows:     d.Windows,
 			lastScan:    d.LastScanDay,
-			exposures:   d.Exposures,
 			freezes:     d.Freezes,
+		}
+		for _, e := range d.Exposures {
+			restored.exposures = append(restored.exposures, exposure{e.Advisory, e.Opened})
 		}
 		if d.LastScanDay != nil {
 			restored.installed = s.installs.intern(d.Packages)
@@ -377,11 +492,11 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 			restored.history = h
 		} else {
 			restored.history.changed(s.since, d.Criticality, d.Windows)
-			if d.LastScanDay != nil {
-				restored.history.scanned(*d.LastScanDay, restored.installed)
+			if day := d.LastScanDay; day != nil {
+				restored.history.insert(scanned{day: *day, learned: *day, list: restored.installed})
 			}
 			for _, e := range d.Exposures {
-				restored.history.opened(s.advisories[e.Advisory], e.Opened)
+				restored.history.start(s.advisories[e.Advisory], e.Opened, e.Opened)
 			}
 		}
 		s.deployments[restored.id] = restored

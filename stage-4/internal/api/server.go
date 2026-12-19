@@ -49,6 +49,8 @@ func (s *Server) routes() []route {
 		{"POST", "/advisories", s.post(s.advisories())},
 		{"GET", "/advisories/*", s.get(store.Ops, readAdvisory)},
 		{"POST", "/advisories/*/exploited", s.post(s.exploited())},
+		{"POST", "/advisories/*/amendments", s.post(s.advisoryAmendments())},
+		{"POST", "/advisories/*/withdrawal", s.post(s.withdrawals())},
 		{"GET", "/deployments/*", s.get(store.Team|store.Ops, readDeployment)},
 		{"POST", "/deployments/*/scans", s.post(s.scans())},
 		{"POST", "/deployments/*/changes", s.post(s.amendments())},

@@ -50,6 +50,8 @@ func (s *Server) scans() endpoint {
 		allow:  store.Scanner,
 		status: http.StatusOK,
 		find:   findDeployment,
+		// A scan may arrive late.
+		earliest: (*store.State).EarliestScan,
 		parse: func(value any, req request) (command, *apiError) {
 			id := req.id
 			var c check

@@ -56,8 +56,9 @@ type Range struct {
 	Fixed      *string `json:"fixed"`
 }
 
-// Advisory is a published advisory.
-type Advisory struct {
+// Publication is an advisory as the feed publishes it, with the day since which
+// it has been exploited.
+type Publication struct {
 	ID           string  `json:"advisory_id"`
 	Ecosystem    string  `json:"ecosystem,omitempty"`
 	Package      string  `json:"package"`
@@ -66,6 +67,22 @@ type Advisory struct {
 	Likelihood   int64   `json:"likelihood"`
 	PublishedDay int64   `json:"published_day"`
 	ExploitedDay *int64  `json:"exploited_day"`
+}
+
+// Advisory is an advisory as it stands: its ranges and severity are those of its
+// last amendment.
+type Advisory struct {
+	Publication
+	AmendedDay   *int64 `json:"amended_day"`
+	WithdrawnDay *int64 `json:"withdrawn_day"`
+}
+
+// Revision amends or withdraws an advisory. Nil fields are left as they are.
+type Revision struct {
+	AdvisoryID string  `json:"advisory_id"`
+	Ranges     []Range `json:"ranges,omitempty"`
+	Severity   *int64  `json:"severity,omitempty"`
+	Withdrawn  bool    `json:"withdrawn,omitempty"`
 }
 
 // Package is a package at the version a deployment runs.

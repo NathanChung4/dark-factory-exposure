@@ -7,14 +7,16 @@ type Change struct {
 	Token   *TokenChange `json:"token,omitempty"`
 	Release *Release     `json:"release,omitempty"`
 
-	Advisory  *Advisory  `json:"advisory,omitempty"`
-	Exploited string     `json:"exploited,omitempty"` // advisory flagged on Day
-	Scan      *Scan      `json:"scan,omitempty"`
-	Amendment *Amendment `json:"amendment,omitempty"`
-	Planned   bool       `json:"planned,omitempty"`  // Day has its plan
-	Upgrades  []Upgrade  `json:"upgrades,omitempty"` // and these are its upgrades
-	Yank      *Release   `json:"yank,omitempty"`
-	Freeze    *Freeze    `json:"freeze,omitempty"`
+	Advisory  *Publication `json:"advisory,omitempty"`
+	Revision  *Revision    `json:"revision,omitempty"`
+	Exploited string       `json:"exploited,omitempty"` // advisory flagged on Day,
+	Since     *int64       `json:"since,omitempty"`     // as exploited since then
+	Scan      *Scan        `json:"scan,omitempty"`
+	Amendment *Amendment   `json:"amendment,omitempty"`
+	Planned   bool         `json:"planned,omitempty"`  // Day has its plan
+	Upgrades  []Upgrade    `json:"upgrades,omitempty"` // and these are its upgrades
+	Yank      *Release     `json:"yank,omitempty"`
+	Freeze    *Freeze      `json:"freeze,omitempty"`
 
 	Acceptance *Acceptance `json:"acceptance,omitempty"`
 }
@@ -53,12 +55,7 @@ func (c TokenChange) caller() Caller {
 
 // apply carries out a change the request's checks have already allowed.
 func (s *State) apply(c Change) {
-	if c.Day > s.Day {
-		// The day is over and nothing can change it, and summing it up now, as
-		// things stand, costs far less than rebuilding it later.
-		s.past.summaries.Store(s.Day, s.Summary(nil))
-	}
-	s.Day = c.Day
+	s.Day = max(s.Day, c.Day) // a late scan has an earlier day
 	switch {
 	case c.Token != nil:
 		s.tokens.give(c.Token.caller(), c.Token.Token)
@@ -66,11 +63,12 @@ func (s *State) apply(c Change) {
 		s.release(*c.Release)
 	case c.Advisory != nil:
 		s.publish(*c.Advisory)
+	case c.Revision != nil:
+		s.amendAdvisory(c.Day, *c.Revision)
 	case c.Exploited != "":
-		day := c.Day
-		s.advisories[c.Exploited].doc.ExploitedDay = &day
+		s.flag(c.Exploited, c.Day, c.Since)
 	case c.Scan != nil:
-		s.scan(*c.Scan)
+		s.scan(c.Day, *c.Scan)
 	case c.Amendment != nil:
 		s.amend(*c.Amendment)
 	case c.Planned:

@@ -49,10 +49,13 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 	}
 	for _, id := range slices.Sorted(maps.Keys(s.advisories)) {
 		a := s.advisories[id]
+		if a.doc.WithdrawnDay != nil {
+			continue
+		}
 		in.Advisories = append(in.Advisories, planner.Advisory{
 			ID:           id,
 			Package:      a.pkg,
-			Ranges:       a.ranges,
+			Ranges:       a.terms[len(a.terms)-1].ranges,
 			Severity:     a.doc.Severity,
 			Likelihood:   a.doc.Likelihood,
 			PublishedDay: a.doc.PublishedDay,
@@ -80,7 +83,7 @@ func (s *State) PlanInput(day, slots int64) planner.Input {
 				AdvisoryID:    e.Advisory,
 				Package:       s.advisories[e.Advisory].pkg,
 				OpenedDay:     e.Opened,
-				FixBy:         e.FixBy,
+				FixBy:         e.Opened + fixDays(s.advisories[e.Advisory].doc.Severity),
 				AcceptedUntil: s.AcceptedUntil(id, e.Advisory, day, day),
 			})
 		}
