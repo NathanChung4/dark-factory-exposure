@@ -81,6 +81,7 @@ type board struct {
 	failed map[attempt]bool // sets searched for in vain
 
 	closing, ahead allowance // the work left for the searches
+	large          [][]pick  // sets of many upgrades found so far
 }
 
 // attempt is what a search for a closing set depends on.
@@ -216,19 +217,28 @@ func (b *board) setsFor(s *shape, i, single int, l *ledger) {
 	v.sets = [][]step{}
 	fresh := newAssignment(s)
 	if v.exposed() && !(single >= 0 && v.closes(single)) {
-		set, _ := smallestSet(&fresh, l, i, v.closes, &b.closing, false)
+		set := b.reuse(&fresh, i, v.closes)
+		if set == nil {
+			set, _ = smallestSet(&fresh, l, i, v.closes, &b.closing, false)
+			b.keep(s, set)
+		}
 		if set != nil {
 			v.sets = append(v.sets, set)
 		}
 		v.closing, v.hopeless = set, set == nil
 	}
-	// Going further ahead is only worth while there is work to spare.
-	if newest := v.newest(); newest >= 0 && newest != single && b.ahead.left > 0 {
+	if newest := v.newest(); newest >= 0 && newest != single {
 		// Releases that requirements cannot tell from the newest are as good.
 		asGood := func(to int) bool {
 			return to == newest || v.state.kinds[to] == v.state.kinds[newest] && v.state.risk[to] <= v.state.risk[newest]
 		}
-		if set, _ := smallestSet(&fresh, l, i, asGood, &b.ahead, false); set != nil {
+		set := b.reuse(&fresh, i, asGood)
+		// Going further ahead is only worth a search while there is work to spare.
+		if set == nil && b.ahead.left > 0 {
+			set, _ = smallestSet(&fresh, l, i, asGood, &b.ahead, false)
+			b.keep(s, set)
+		}
+		if set != nil {
 			v.sets = append(v.sets, set)
 		}
 	}
@@ -501,6 +511,9 @@ func (b *board) settle(changed []*unit, from []int) {
 // since moves already made only narrow the choice.
 func (b *board) close(u *unit, at int) []step {
 	v := &u.a.shape.vars[at]
+	if set := b.reuse(&u.a, at, v.closes); b.fits(u, set) {
+		return set
+	}
 	if v.hopeless {
 		return nil
 	}

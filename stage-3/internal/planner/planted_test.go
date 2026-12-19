@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"testing"
+	"time"
 
 	"exposure/internal/version"
 )
@@ -110,6 +111,90 @@ func TestASetIsFoundWhereHardlyAnyFits(t *testing.T) {
 					t.Errorf("%s, %+v, seed %d: %d upgrades", name, shape, seed, len(up))
 				}
 			}
+		}
+	}
+}
+
+// ownVersions is three hundred deployments of the same thirty packages, each at
+// old versions of its own, that one set of upgrades to newer releases serves.
+// Every release requires the same ten others: within the old releases any old
+// one of them, and from there on a window of them.
+func ownVersions(r *rand.Rand) Input {
+	const packages, asks, releases, width, old, count = 30, 10, 100, 60, 33, 300
+	named := func(i int) version.Package { return pkg(fmt.Sprintf("wren/p%d", i)) }
+	release := func(n int) version.Version { return ver("wren/x", fmt.Sprintf("1.%d.0", n)) }
+	window := func(low, high int) version.Range {
+		var rng version.Range
+		if low > 0 {
+			v := release(low)
+			rng.Introduced = &v
+		}
+		if high < releases {
+			v := release(high)
+			rng.Fixed = &v
+		}
+		return rng
+	}
+	fits := make([]int, packages)
+	for i := range fits {
+		fits[i] = releases/2 + r.IntN(releases/2)
+	}
+	in := Input{Slots: 1000, Releases: map[version.Package][]Release{}}
+	for i := range packages {
+		partners := r.Perm(packages - 1)[:asks]
+		list := make([]Release, releases)
+		for n := range list {
+			list[n].Version = release(n)
+			for _, q := range partners {
+				if q >= i {
+					q++
+				}
+				low, high := 0, max(old, width)
+				if n >= old {
+					around := fits[q]
+					if n != fits[i] {
+						around = 1 + r.IntN(releases-1)
+					}
+					low = max(0, around-r.IntN(width))
+					high = low + width
+				}
+				list[n].Requires = append(list[n].Requires, Requirement{named(q), window(low, high)})
+			}
+		}
+		in.Releases[named(i)] = list
+	}
+	in.Advisories = []Advisory{{ID: "A1", Package: named(0), Ranges: []version.Range{window(0, old)}, Severity: 90}}
+	for d := range count {
+		runs := map[version.Package]version.Version{}
+		for i := range packages {
+			runs[named(i)] = release(r.IntN(old))
+		}
+		in.Deployments = append(in.Deployments, Deployment{ID: fmt.Sprintf("d%d", d), Criticality: int64(1 + d%5), Windows: everyDay, Packages: runs})
+	}
+	in.Exposures = opened(in)
+	return in
+}
+
+// A set found for one deployment serves others at other versions, so that many
+// of them cost little more than one.
+func TestManyDeploymentsAtVersionsOfTheirOwnArePlannedInTime(t *testing.T) {
+	in := ownVersions(rand.New(rand.NewPCG(0, 9)))
+	started := time.Now()
+	got := Plan(in)
+	if took := time.Since(started); took > time.Second && !raceDetector {
+		t.Errorf("took %v", took)
+	}
+	moves := map[string]map[version.Package]version.Version{}
+	for _, u := range got {
+		if moves[u.DeploymentID] == nil {
+			moves[u.DeploymentID] = map[version.Package]version.Version{}
+		}
+		moves[u.DeploymentID][u.Package] = u.Version
+	}
+	judge := referee{in}
+	for _, d := range in.Deployments {
+		if up := moves[d.ID]; up[pkg("wren/p0")] == (version.Version{}) || !judge.keeps(d, up) {
+			t.Fatalf("%s: %d upgrades", d.ID, len(up))
 		}
 	}
 }
