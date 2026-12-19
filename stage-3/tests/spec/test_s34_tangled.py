@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 import starting_policy
+import versions
 from model import Model
 from support import (FEED, IN_FLIGHT, LIMIT, OPS, REPORT, SCANNER, Service, advisory, deployment,
                      ok, team_token, together)
@@ -536,11 +537,12 @@ def test_the_slowest_kinds_of_fleet(svc, kind, seed):
     judge_times(svc, what, slowest, 2, slots)
 
 
-def small_misses(model, plan, slots):
-    """What the plan left out though rule 3 and the slots allow it: ([single upgrades], [pairs])
-    that would close an exposure, at most one for each package of a deployment."""
+def small_misses(model, plan, slots, most=3):
+    """What the plan left out though rule 3 and the slots allow it: {size: [(deployment, set)]},
+    the sets of up to `most` upgrades that would close an exposure. One smallest set is given for
+    each package of a deployment that still has an exposure."""
     upgrades = starting_policy.upgrades_of(plan)
-    before, used = {}, model.slots(upgrades)
+    before, used, newer, inside = {}, model.slots(upgrades), {}, {}
     for d, p, v in upgrades:
         before.setdefault(d, {})[p] = v
     closers = {}
@@ -549,30 +551,50 @@ def small_misses(model, plan, slots):
         if p not in before.get(d, {}):
             closers.setdefault((d, p), set()).update(model.closers(d, a))
 
-    def joins(d, moves):
-        more = [(d, p, v) for p, v in moves.items()]
-        return (not model.broken(d, {**before.get(d, {}), **moves})
-                and (used + len(more) <= slots or model.slots(upgrades + more) <= slots))
+    def holds(q, v, wanted):
+        key = q, v, *wanted.values()
+        if key not in inside:
+            inside[key] = v is not None and versions.inside(q[0], v, [wanted])
+        return inside[key]
 
-    def mended(d, p, v):
-        """The pair of `p` at `v` and one other upgrade that mends all that breaks, if any."""
-        has, running = before.get(d, {}), model.deployments[d]["running"]
-        ends = [{q, r} for q, r, _ in model.broken(d, {**has, p: v})]
-        for q in set.intersection(*ends) - {p, *has} if ends else ():
-            for w in model.targets(d, q) if q in running else ():
-                if joins(d, {p: v, q: w}):
-                    return d, {p: v, q: w}
+    def grow(d, has, on, moves, more):
+        """The moves with up to `more` others that mend all they break, or None."""
+        now = {**has, **moves}
+        ends = [(p, q) for p, v in moves.items() for q, wanted in model.wants(p, v)
+                if not holds(q, now.get(q), wanted)]
+        ends += [(r, p) for p, v in moves.items() for r, wanted in on.get(p, ())
+                 if r not in moves and not holds(p, v, wanted)]
+        if not ends:
+            joining = [(d, p, v) for p, v in moves.items()]
+            fits = used + len(joining) <= slots or model.slots(upgrades + joining) <= slots
+            return moves if fits else None
+        could = set(ends[0]) if more > 1 else set.intersection(*map(set, ends)) if more else ()
+        for q in could:                         # each set mends the first broken requirement
+            if q in moves or q in before.get(d, {}) or q not in has:
+                continue
+            if (d, q) not in newer:
+                newer[d, q] = model.targets(d, q)
+            for w in newer[d, q]:
+                found = grow(d, has, on, {**moves, q: w}, more - 1)
+                if found:
+                    return found
         return None
-    singles, pairs = [], []
-    for (d, p), versions in sorted(closers.items()):
-        single = next((v for v in sorted(versions) if joins(d, {p: v})), None)
-        if single is not None:
-            singles.append((d, {p: single}))
-            continue
-        pair = next(filter(None, (mended(d, p, v) for v in sorted(versions))), None)
-        if pair:
-            pairs.append(pair)
-    return singles, pairs
+    missed, here = {size: [] for size in range(1, most + 1)}, None
+    for (d, p), closing in sorted(closers.items()):
+        if d != here:
+            here, has = d, {**model.deployments[d]["running"], **before.get(d, {})}
+            on = {}                             # package -> who requires it as things stand
+            for r, v in has.items():
+                for q, wanted in model.wants(r, v):
+                    on.setdefault(q, []).append((r, wanted))
+        for size in range(1, most + 1):
+            found = next(filter(None, (grow(d, has, on, {p: v}, size - 1) for v in
+                                       sorted(closing))), None)
+            if found:
+                assert not model.broken(d, {**before.get(d, {}), **found})
+                missed[size].append((d, found))
+                break
+    return missed
 
 
 FEW = SLOW["few releases"]
@@ -584,17 +606,18 @@ FEW = SLOW["few releases"]
     {"releases": 12, "around": "own", "old": .33}], ids=str)
 def test_the_smallest_sets_are_found_first(svc, change, seed):
     """D38: the size of the set counts, not that of the fleet. However much else there is to
-    search, no upgrade and no pair is left out that would close an exposure."""
+    search, no set of up to three upgrades is left out that would close an exposure."""
     model = slow_fleet(svc, random.Random(f"few releases {seed}"), **{**FEW, **change})
     plan, took = svc.timed_plan(0, 1000)
     model.check_plan(plan, 0, 1000, sets=False)
-    singles, pairs = small_misses(model, plan, 1000)
+    missed = small_misses(model, plan, 1000)
+    counts = [len(sets) for sets in missed.values()]
     used = model.slots(starting_policy.upgrades_of(plan))
     REPORT.append(f"smallest sets, few releases {change} {seed}: {took:.3f} s, "
                   f"{len(plan['upgrades'])} upgrades, {used} slots; "
-                  f"missed {len(singles)} single, {len(pairs)} pairs")
-    assert not singles, f"{len(singles)} single upgrades missed, such as {singles[0]}"
-    assert not pairs, f"{len(pairs)} pairs missed, such as {pairs[0]}"
+                  f"sets of 1, 2 and 3 missed: {counts}")
+    example = next(filter(None, missed.values()), None)
+    assert not example, f"sets of 1, 2 and 3 missed: {counts}, such as {example[0]}"
 
 
 @pytest.mark.parametrize("kind", ["one slot", "few requirements", "old ones fit all"])
@@ -603,9 +626,10 @@ def test_the_smallest_sets_among_many_releases(svc, kind):
     model = slow_fleet(svc, random.Random(f"{kind} 0"), **SLOW[kind])
     plan, took = svc.timed_plan(0, 1000)
     model.check_plan(plan, 0, 1000, sets=False)
-    singles, pairs = small_misses(model, plan, 1000)
+    missed = small_misses(model, plan, 1000, most=2)
+    counts = [len(sets) for sets in missed.values()]
     REPORT.append(f"smallest sets, {kind}, 80 releases: {took:.3f} s, {len(plan['upgrades'])} "
-                  f"upgrades; missed {len(singles)} single, {len(pairs)} pairs")
-    assert not singles, f"{len(singles)} single upgrades missed, such as {singles[0]}"
-    if pairs:
-        pytest.xfail(f"D38: {len(pairs)} pairs missed, such as {pairs[0]}")
+                  f"upgrades; sets of 1 and 2 missed: {counts}")
+    assert not missed[1], f"{counts[0]} single upgrades missed, such as {missed[1][0]}"
+    if missed[2]:
+        pytest.xfail(f"D38: {counts[1]} pairs missed, such as {missed[2][0]}")
