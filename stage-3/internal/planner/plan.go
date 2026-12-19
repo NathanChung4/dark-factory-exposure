@@ -102,10 +102,11 @@ func newBoard(in *Input) *board {
 		byPick:      map[pick][]*offer{},
 		running:     map[version.Package][]*unit{},
 		failed:      map[attempt]bool{},
-		closing:     allowance{closingWork},
 		ahead:       allowance{aheadWork},
 	}
-	b.seat(in, newShapes(catalog))
+	shapes := newShapes(catalog)
+	b.seat(in, shapes)
+	b.closing = closingAllowance(len(shapes.byList))
 	b.propose()
 	for _, o := range b.proposed {
 		b.value(o)
@@ -221,7 +222,8 @@ func (b *board) setsFor(s *shape, i, single int, l *ledger) {
 		}
 		v.closing, v.hopeless = set, set == nil
 	}
-	if newest := v.newest(); newest >= 0 && newest != single {
+	// Going further ahead is only worth while there is work to spare.
+	if newest := v.newest(); newest >= 0 && newest != single && b.ahead.left > 0 {
 		// Releases that requirements cannot tell from the newest are as good.
 		asGood := func(to int) bool {
 			return to == newest || v.state.kinds[to] == v.state.kinds[newest] && v.state.risk[to] <= v.state.risk[newest]
@@ -546,8 +548,8 @@ func (b *board) complete() bool {
 			continue
 		}
 		// What a search finds depends on the deployment only through the
-		// moves it has, and a failure stands until there is another slot to join.
-		key := attempt{u.a.shape, w.at, u.a.describe(), u.joined}
+		// moves it has and the slots it could join.
+		key := attempt{u.a.shape, w.at, u.a.describe(), b.ledger.bearing(u.joined, len(u.a.to))}
 		if b.failed[key] {
 			continue
 		}

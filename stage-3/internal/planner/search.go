@@ -11,13 +11,24 @@ import (
 // never by the clock, so that the same input gets the same plan in a bounded
 // time. A search draws on an allowance that the whole plan shares, so that one
 // hard deployment can have nearly all of it and a full fleet still ends in time.
+// Every distinct list of packages costs time of its own, and so takes from it.
 const (
-	closingWork = 80_000_000 // for the sets that close an exposure
-	aheadWork   = 5_000_000  // for the sets that only move further ahead
-	leastWork   = 100_000    // what each search may do when that is spent
-	firstWork   = 100_000    // for the preferred order to find a set
-	improveWork = 200_000    // for a plan to find a smaller set than the first
+	closingWork      = 120_000_000 // for the sets that close an exposure
+	listWork         = 800_000     // taken off that for each list of packages
+	leastClosingWork = 20_000_000  // what is left however many lists there are
+	aheadWork        = 5_000_000   // for the sets that only move further ahead
+	leastWork        = 100_000     // what each search may do when that is spent
+	firstWork        = 100_000     // for the preferred order to find a set
+	improveWork      = 200_000     // the most for a plan to find a smaller set
+	leastImproveWork = 10_000      // and the least
+	exactWork        = 20_000_000  // the most to show that no set is smaller
 )
+
+// closingAllowance is what the sets that close exposures may take, among so
+// many lists of packages.
+func closingAllowance(lists int) allowance {
+	return allowance{max(leastClosingWork, closingWork-lists*listWork)}
+}
 
 // allowance is the work left for the searches that share it.
 type allowance struct{ left int }
@@ -34,6 +45,16 @@ func newLedger(limit int64) *ledger {
 }
 
 func (l *ledger) left() int { return int(l.limit) - len(l.taken) }
+
+// bearing is what a search's outcome depends on of the slots it could join,
+// for a deployment of so many packages: nothing while there is a new slot for
+// each.
+func (l *ledger) bearing(joined, packages int) int {
+	if l.left() >= packages {
+		return 0
+	}
+	return joined
+}
 
 // cost is how many new slots the upgrade takes: none or one.
 func (l *ledger) cost(deploymentID string, pkg version.Package, state *packageState, to int) int {
@@ -76,11 +97,12 @@ type search struct {
 	found state // the best set, nil before one is found
 	least int   // no set holds fewer
 
-	work    int  // releases looked at
-	limit   int  // the most to do
-	improve int  // the most to do after finding a set, to find a smaller one
-	until   int  // the work to stop at
-	cut     bool // stopped with choices untried
+	work  int  // releases looked at
+	limit int  // the most to do
+	exact bool // go far to show that no set is smaller
+	spent bool // the allowance is gone
+	until int  // the work to stop at
+	cut   bool // stopped with choices untried
 
 	wide     bool  // try first the releases that leave the others the most
 	failures []int // per variable, how often it was left with nothing
@@ -92,9 +114,8 @@ type search struct {
 // one of the releases roots accepts and fits the slots left, adding nothing to
 // a; of equally small sets, the one it meets first, trying releases in order of
 // preference. The set is nil if it found none, and complete reports that it
-// stopped for want of nothing to try and not of work. An exact search goes on
-// for as long as the allowance does to show that no set is smaller; any other
-// looks only a little further.
+// stopped for want of nothing to try and not of work. An exact search goes far
+// to show that no set is smaller; any other looks only a little further.
 func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from *allowance, exact bool) (set []step, complete bool) {
 	if a.shape.vars[at].state == nil {
 		return nil, true
@@ -133,10 +154,7 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from
 		changed = append(changed, i)
 	}
 	s := &search{net: net, free: free, left: l.left(), begun: a.to, best: len(a.shape.vars) + 1,
-		failures: make([]int, len(a.shape.vars)), limit: max(from.left, leastWork), improve: improveWork}
-	if exact {
-		s.improve = s.limit
-	}
+		failures: make([]int, len(a.shape.vars)), limit: max(from.left, leastWork), exact: exact, spent: from.left == 0}
 	defer func() { from.left = max(0, from.left-s.work) }()
 	if net.propagate(start, changed, &s.work) >= 0 {
 		return nil, true
@@ -170,6 +188,19 @@ func (s *search) run(start state) {
 	}
 }
 
+// improveUntil is how far a search goes on once it has a set, to find a smaller
+// one: far if it is exact; otherwise a quarter as much again as the set took to find,
+// within bounds, and not at all once the allowance is spent.
+func (s *search) improveUntil() int {
+	switch {
+	case s.exact:
+		return min(s.limit, s.work+exactWork)
+	case s.spent:
+		return s.work
+	}
+	return min(s.limit, s.work+min(max(s.work/4, leastImproveWork), improveWork))
+}
+
 // upgrades counts the variables that must move and do not already.
 func (s *search) upgrades(at state) int {
 	n := 0
@@ -192,7 +223,7 @@ func (s *search) solve(at state, depth int) {
 		}
 		if pick < 0 {
 			if s.found == nil {
-				s.until = min(s.limit, s.work+s.improve)
+				s.until = s.improveUntil()
 			}
 			s.best, s.found = upgrades, slices.Clone(at)
 			return

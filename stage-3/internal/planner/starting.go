@@ -62,7 +62,7 @@ type sought struct {
 
 func newWalk(in Input) *walk {
 	w := &walk{ledger: newLedger(in.Slots), running: map[version.Package][]*walker{}, upgrades: []Upgrade{},
-		closing: allowance{closingWork}, failed: map[sought]bool{}}
+		failed: map[sought]bool{}}
 	shapes := newShapes(newCatalog(&in))
 	deployments := make(map[string]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
@@ -105,6 +105,9 @@ func newWalk(in Input) *walk {
 		w.candidates = append(w.candidates, candidate{weight: weight, unit: unit, a: a, at: at, number: number,
 			noSingle: stamp{-1, -1}, noSet: stamp{-1, -1}})
 	}
+	// The walk looks for sets again each time it has added one, and so has less
+	// time to spare for each list.
+	w.closing = closingAllowance(2 * len(shapes.byList))
 	slices.SortFunc(w.candidates, func(a, b candidate) int {
 		return cmp.Or(
 			cmp.Compare(b.weight, a.weight),
@@ -159,7 +162,7 @@ func (w *walk) set() bool {
 		c.noSet = w.stamp(u)
 		// Deployments that run the same list, and have moved the same, share
 		// what a search found.
-		key := sought{attempt{u.a.shape, c.at, u.a.describe(), u.joined}, c.number}
+		key := sought{attempt{u.a.shape, c.at, u.a.describe(), w.ledger.bearing(u.joined, len(u.a.to))}, c.number}
 		if w.failed[key] {
 			continue
 		}

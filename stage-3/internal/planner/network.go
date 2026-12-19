@@ -151,6 +151,9 @@ func (s *shape) network() *network {
 	}
 	n.scratch, n.queued = make(bitset, words), newBitset(len(s.vars))
 	for i := range s.vars {
+		n.arcs[i] = make([]arc, 0, s.near[i].count()-1)
+	}
+	for i := range s.vars {
 		for j := range s.near[i].all() {
 			if j > i {
 				n.join(s.builder, i, j)
@@ -179,12 +182,12 @@ func (s *shape) network() *network {
 
 func (n *network) join(b *shapes, i, j int) {
 	s := n.shape
-	mine, theirs := b.keeping(s, i, j), b.keeping(s, j, i)
 	var with, back []bitset
 	if p, q := s.vars[i].state, s.vars[j].state; p != nil && q != nil {
 		with = b.goingWith(s.vars[i].pkg, s.vars[j].pkg)
 		back = b.goingWith(s.vars[j].pkg, s.vars[i].pkg)
 	}
+	mine, theirs := b.keeping(s, i, j, back), b.keeping(s, j, i, with)
 	n.arcs[i] = append(n.arcs[i], arc{on: j, with: with, back: back, keeps: mine, stays: theirs})
 	n.arcs[j] = append(n.arcs[j], arc{on: i, with: back, back: with, keeps: theirs, stays: mine})
 }
@@ -212,8 +215,12 @@ type staying struct {
 	other *move
 }
 
-// keeping is keeps, worked out once for all shapes that ask the same.
-func (b *shapes) keeping(s *shape, i, j int) bitset {
+// keeping is keeps, worked out once for all shapes that ask the same. Where
+// variable j runs a release, it is what goes with that release: rows[at].
+func (b *shapes) keeping(s *shape, i, j int, rows []bitset) bitset {
+	if at := s.vars[j].at; at >= 0 && rows != nil {
+		return rows[at]
+	}
 	other := s.vars[j].move
 	if other == nil {
 		return s.keeps(i, j)
