@@ -261,16 +261,22 @@ type want struct {
 // and then with more for those that need it.
 func (b *board) findClosing(wants []*want, l *ledger) {
 	slices.SortStableFunc(wants, func(a, b *want) int { return cmp.Compare(b.weight, a.weight) })
+	// The sets that move further ahead and the slots left over are still to come.
+	const held = finishWork + aheadWork
 	var hard []*want
 	for k, w := range wants {
-		share := 4 * (b.budget.left - finishWork) / (len(wants) - k)
-		if !b.seek(w, l, min(mostCheap, max(leastCheap, share))) {
+		share := 4 * (b.budget.left - held) / (len(wants) - k)
+		// The heaviest may do more: a large set takes a lot to find, and one
+		// found serves many.
+		most := max(mostCheap/(k+1), min(mostCheap, max(leastCheap, share)))
+		if !b.seek(w, l, min(most, b.budget.left-held)) {
 			hard = append(hard, w)
 		}
 	}
 	for k, w := range hard {
 		// The last few share all that is left.
-		b.seek(w, l, max(mostCheap, (b.budget.left-finishWork)/min(3, len(hard)-k)))
+		left := b.budget.left - held
+		b.seek(w, l, min(left, max(mostCheap, left/min(3, len(hard)-k))))
 	}
 }
 
@@ -281,7 +287,7 @@ func (b *board) seek(w *want, l *ledger, most int) bool {
 	fresh := newAssignment(w.shape)
 	set, complete := b.reuse(&fresh, w.at, v.closes), true
 	if set == nil {
-		set, complete = b.search(&fresh, l, w.at, v.closes, min(most, b.budget.left-finishWork))
+		set, complete = b.search(&fresh, l, w.at, v.closes, most)
 		b.keep(w.shape, set)
 	}
 	v.closing, v.hopeless = set, set == nil
