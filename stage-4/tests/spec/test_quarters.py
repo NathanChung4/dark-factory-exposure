@@ -72,7 +72,8 @@ class Starting(sim.World):
                         if any(versions.same(key(p)[0], v, y) for y in gone)}
         model.advisories = {a: {**about, "package": (about["ecosystem"], about["package"])}
                             for a, about in self.advisories.items()}
-        model.showing = {(d, a): e["opened_day"] for d, a, e in self.pairs()}
+        model.showing = {(e["deployment_id"], e["advisory_id"]): e["opened_day"]
+                         for e in self.shown()}
         model.acceptances = {pair: [(0, a["from"], a["until"]) for a in made]
                              for pair, made in self.acceptances.items()}
         return model

@@ -143,6 +143,22 @@ def test_the_whole_fleet(page, small):
     expect(page.get_by_test_id("dashboard-error")).to_be_hidden()
 
 
+def test_accepted_exposures(page, small):
+    """Stage 4: no longer overdue, and still there. d1 stays `exploited`, d2 becomes `open`;
+    the figures and the fix-by days are those of the API; a day after the last one it is as
+    before."""
+    for n in (1, 2):
+        ok(small.accept(f"d{n}", f"A{n}", 10, 9), 201)
+    for day in (9, 10, 11):
+        ok(small.change("d4", day, criticality=5))
+        exposures = small.exposures()
+        assert [(e["exploited"], e["overdue"]) for e in exposures] == [
+            (True, day > 10), (False, day > 10), (True, False), (False, False)]
+        open_with(page, OPS)
+        expect_summary(page, small)
+        expect_rows(page, exposures)
+
+
 def test_the_ecosystem_select(page, small):
     open_with(page, OPS)
     select = page.get_by_test_id("exposures-ecosystem")
