@@ -16,6 +16,7 @@ from versions import CRANE, PLAIN
 
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
+HARD = {"same": 60, "different": 40}    # releases per package up to which no set is missed (D33)
 AIM = 0.6       # seconds for a plan at full volume (D33)
 
 
@@ -184,13 +185,18 @@ def test_the_same_question_gets_the_same_plan(svc, seed):
 
 
 @pytest.mark.parametrize("seed", range(3))
-@pytest.mark.parametrize("releases, most, width", [(30, 3, 11), (30, 5, 16), (50, 4, 19),
-                                                   (60, 4, 22), (100, 4, 32), (100, 8, 53)])
-def test_a_planted_set_of_thirty(svc, releases, most, width, seed):
+@pytest.mark.parametrize("others, releases, most, width", [
+    ("same", 30, 3, 11), ("same", 30, 5, 16), ("same", 50, 4, 19), ("same", 60, 4, 22),
+    ("same", 100, 4, 32), ("different", 30, 3, 11), ("different", 30, 5, 16),
+    ("different", 40, 4, 16), ("different", 50, 4, 19), ("different", 60, 4, 22),
+    ("different", 100, 4, 32), ("different", 100, 8, 53)])
+def test_a_planted_set_of_thirty(svc, others, releases, most, width, seed):
     """One deployment of 30 packages and one exposure. Requirements are random, but a set that
     moves all 30 and keeps rule 3 is there by construction, so with slots to spare rule 4 wants
-    the exposure closed. The widths leave few other sets: the hardest ones to find. With 100
-    releases a missed set is a known departure (D33); a slow plan or a broken rule 3 never is."""
+    the exposure closed. The widths leave few other sets: the hardest ones to find. Either all
+    releases of a package require the same others, or each requires different ones, which ties
+    nearly every pair. Above HARD releases a missed set is a known departure (D33); a slow plan
+    or a broken rule 3 never is."""
     rng = random.Random(f"{releases} {most} {width} {seed}")
     body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
             "deployments": [deployment("d1", "t1", 3)],
@@ -201,9 +207,11 @@ def test_a_planted_set_of_thirty(svc, releases, most, width, seed):
     planted = [rng.randrange(1, releases) for _ in names]
     calls = []
     for i, name in enumerate(names):
+        rest = [j for j in range(BLOCK) if j != i]
+        always = rng.sample(rest, most)
         for n in range(releases):
             wants = []
-            for j in rng.sample([j for j in range(BLOCK) if j != i], most):
+            for j in always if others == "same" else rng.sample(rest, most):
                 if n == planted[i]:             # a range that the planted set meets
                     low = rng.randint(max(0, planted[j] - width + 1), planted[j])
                 else:
@@ -226,9 +234,9 @@ def test_a_planted_set_of_thirty(svc, releases, most, width, seed):
     model.check_plan(plan, 0, 1000, sets=False)
     closed = "p0" in {up["package"] for up in plan["upgrades"]}
     missed = f"{len(plan['upgrades'])} upgrades, and a set of 30 would close the exposure"
-    REPORT.append(f"planted, {releases} releases, {most} requirements, width {width}, {seed}: "
-                  f"{took:.3f} s, {'closed' if closed else missed}")
-    assert closed or releases == 100, f"{missed} ({took:.2f} s)"
+    REPORT.append(f"planted, {others} others, {releases} releases, {most} requirements, "
+                  f"width {width}, {seed}: {took:.3f} s, {'closed' if closed else missed}")
+    assert closed or releases > HARD[others], f"{missed} ({took:.2f} s)"
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
     if not closed:
         pytest.xfail(f"D33: {missed}")
