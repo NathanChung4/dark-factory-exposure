@@ -79,6 +79,8 @@ type board struct {
 	running     map[version.Package][]*unit
 
 	failed map[attempt]bool // sets searched for in vain
+
+	closing, ahead allowance // the work left for the searches
 }
 
 // attempt is what a search for a closing set depends on.
@@ -100,6 +102,8 @@ func newBoard(in *Input) *board {
 		byPick:      map[pick][]*offer{},
 		running:     map[version.Package][]*unit{},
 		failed:      map[attempt]bool{},
+		closing:     allowance{closingWork},
+		ahead:       allowance{aheadWork},
 	}
 	b.seat(in, newShapes(catalog))
 	b.propose()
@@ -174,7 +178,7 @@ func (b *board) propose() {
 				b.offer(u, []pick{{v.pkg, single}})
 			}
 			if v.sets == nil {
-				v.sets = setsFor(u.a.shape, i, single, alone)
+				b.setsFor(u.a.shape, i, single, alone)
 			}
 			for _, set := range v.sets {
 				switch picks := b.picks(u.a.shape, set); {
@@ -203,28 +207,29 @@ func (b *board) propose() {
 	}
 }
 
-// setsFor returns the smallest sets that do for variable i what its single
+// setsFor finds the smallest sets that do for variable i what its single
 // release does not: close an exposure, and reach the newest release, which is
 // the one least likely to be in a later advisory.
-func setsFor(s *shape, i, single int, l *ledger) [][]step {
+func (b *board) setsFor(s *shape, i, single int, l *ledger) {
 	v := &s.vars[i]
-	sets := [][]step{}
-	add := func(roots func(to int) bool) {
-		fresh := newAssignment(s)
-		if set, ok := smallestSet(&fresh, l, i, roots); ok {
-			sets = append(sets, set)
-		}
-	}
+	v.sets = [][]step{}
+	fresh := newAssignment(s)
 	if v.exposed() && !(single >= 0 && v.closes(single)) {
-		add(v.closes)
+		set, _ := smallestSet(&fresh, l, i, v.closes, &b.closing, false)
+		if set != nil {
+			v.sets = append(v.sets, set)
+		}
+		v.closing, v.hopeless = set, set == nil
 	}
 	if newest := v.newest(); newest >= 0 && newest != single {
 		// Releases that requirements cannot tell from the newest are as good.
-		add(func(to int) bool {
+		asGood := func(to int) bool {
 			return to == newest || v.state.kinds[to] == v.state.kinds[newest] && v.state.risk[to] <= v.state.risk[newest]
-		})
+		}
+		if set, _ := smallestSet(&fresh, l, i, asGood, &b.ahead, false); set != nil {
+			v.sets = append(v.sets, set)
+		}
 	}
-	return sets
 }
 
 // picks names the upgrades of a set, by package.
@@ -489,6 +494,31 @@ func (b *board) settle(changed []*unit, from []int) {
 	}
 }
 
+// close returns a set that closes the exposure of variable at within the slots
+// left, or nil. A set that propose looked for in vain is not looked for again,
+// since moves already made only narrow the choice.
+func (b *board) close(u *unit, at int) []step {
+	v := &u.a.shape.vars[at]
+	if v.hopeless {
+		return nil
+	}
+	set, complete := smallestSet(&u.a, b.ledger, at, v.closes, &b.closing, false)
+	if set == nil && !complete && len(u.a.moved) == 0 && b.fits(u, v.closing) {
+		return v.closing // found when there was more work to spend
+	}
+	return set
+}
+
+// fits reports whether the slots left allow the set.
+func (b *board) fits(u *unit, set []step) bool {
+	cost := 0
+	for _, s := range set {
+		v := &u.a.shape.vars[s.at]
+		cost += b.ledger.cost(u.d.ID, v.pkg, v.state, s.to)
+	}
+	return set != nil && cost <= b.ledger.left()
+}
+
 // complete sees to rule 4: while some set of upgrades of one deployment that the
 // slots left allow would close an exposure, make it, the weightiest exposure
 // first. It reports whether it made any.
@@ -521,8 +551,8 @@ func (b *board) complete() bool {
 		if b.failed[key] {
 			continue
 		}
-		set, ok := smallestSet(&u.a, b.ledger, w.at, u.a.shape.vars[w.at].closes)
-		if !ok {
+		set := b.close(u, w.at)
+		if set == nil {
 			b.failed[key] = true
 			continue
 		}

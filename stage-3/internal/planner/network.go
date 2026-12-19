@@ -1,6 +1,10 @@
 package planner
 
-import "exposure/internal/version"
+import (
+	"math/bits"
+
+	"exposure/internal/version"
+)
 
 // A network is rule 3 over the packages of one shape, as a constraint problem:
 // each package stays or moves to one of its newer releases, and each pair that
@@ -12,12 +16,18 @@ type network struct {
 	offsets []int   // per variable, where its releases start in a state
 	arcs    [][]arc // per variable
 	all     state   // every move that some consistent choice could include
+
+	// What propagation works with.
+	pending []int
+	queued  bitset
+	scratch bitset
 }
 
 // arc is what one variable's choice asks of another's.
 type arc struct {
 	on    int
 	with  []bitset // per release of this package, those of the other it goes with
+	back  []bitset // per release of the other, those of this one it goes with
 	keeps bitset   // releases of this package that go with the other staying
 	stays bitset   // releases of the other that go with this one staying
 }
@@ -43,45 +53,85 @@ func (n *network) pinned(s state, i, to int) {
 }
 
 // propagate removes what no longer has a partner, starting from the variables
-// that changed. It reports whether every variable is left something to do.
-func (n *network) propagate(s state, changed []int) bool {
-	for len(changed) > 0 {
-		j := changed[len(changed)-1]
-		changed = changed[:len(changed)-1]
-		for _, a := range n.arcs[j] {
+// that changed. It returns the first variable left with nothing to do, or -1 if
+// every one is left something, and counts in work the releases it looked at.
+func (n *network) propagate(s state, changed []int, work *int) int {
+	n.pending = append(n.pending[:0], changed...)
+	clear(n.queued)
+	for _, i := range changed {
+		n.queued.add(i)
+	}
+	for len(n.pending) > 0 {
+		j := n.pending[len(n.pending)-1]
+		n.pending = n.pending[:len(n.pending)-1]
+		n.queued.remove(j)
+		for k := range n.arcs[j] {
+			a := &n.arcs[j][k]
 			i := a.on
-			if !n.revise(s, i, j) {
+			if !n.revise(s, a, j, work) {
 				continue
 			}
 			if !n.staying(s).has(i) && n.releases(s, i).empty() {
-				return false
+				return i
 			}
-			changed = append(changed, i)
+			if !n.queued.has(i) {
+				n.queued.add(i)
+				n.pending = append(n.pending, i)
+			}
 		}
 	}
-	return true
+	return -1
 }
 
-// revise drops the choices of i that go with no choice left to j.
-func (n *network) revise(s state, i, j int) bool {
-	var a *arc
-	for at := range n.arcs[i] {
-		if n.arcs[i][at].on == j {
-			a = &n.arcs[i][at]
-			break
-		}
-	}
+// revise drops the choices of the variable at the other end of j's arc a that go
+// with no choice left to j. It goes over whichever of the two has fewer
+// releases left.
+func (n *network) revise(s state, a *arc, j int, work *int) bool {
+	i := a.on
 	mine, theirs := n.releases(s, i), n.releases(s, j)
 	stays := n.staying(s).has(j)
 	changed := false
-	for to := range mine.all() {
-		if stays && a.keeps.has(to) || a.with != nil && a.with[to].meets(theirs) {
-			continue
+	left, partners := mine.count(), theirs.count()
+	if a.with != nil && partners < 4*left {
+		// Gather what the other's releases go with, until that is all of these.
+		supported := n.scratch[:len(mine)]
+		clear(supported)
+		if stays {
+			copy(supported, a.stays)
 		}
-		mine.remove(to)
-		changed = true
+		seen := 0
+	gather:
+		for w, word := range theirs {
+			for ; word != 0; word &= word - 1 {
+				supported.join(a.with[w*64+bits.TrailingZeros64(word)])
+				if seen++; seen%8 == 0 && !mine.exceeds(supported) {
+					break gather
+				}
+			}
+		}
+		changed = mine.keep(supported)
+		*work += seen + 1
+	} else {
+		// Look for a partner of each release.
+		for w, word := range mine {
+			kept := uint64(0)
+			if stays {
+				kept = word & a.stays[w]
+			}
+			if a.back != nil {
+				for rest := word &^ kept; rest != 0; rest &= rest - 1 {
+					if a.back[w*64+bits.TrailingZeros64(rest)].meets(theirs) {
+						kept |= rest & -rest
+					}
+				}
+			}
+			if kept != word {
+				mine[w], changed = kept, true
+			}
+		}
+		*work += left + 1
 	}
-	if !stays && n.staying(s).has(i) && !a.stays.meets(theirs) {
+	if !stays && n.staying(s).has(i) && !a.keeps.meets(theirs) {
 		n.staying(s).remove(i)
 		changed = true
 	}
@@ -94,9 +144,12 @@ func (s *shape) network() *network {
 		return s.net
 	}
 	n := &network{shape: s, offsets: make([]int, len(s.vars)+1), arcs: make([][]arc, len(s.vars))}
+	words := 0
 	for i := range s.vars {
 		n.offsets[i+1] = n.offsets[i] + len(newBitset(s.releaseCount(i)))
+		words = max(words, n.offsets[i+1]-n.offsets[i])
 	}
+	n.scratch, n.queued = make(bitset, words), newBitset(len(s.vars))
 	for i := range s.vars {
 		for j := range s.near[i].all() {
 			if j > i {
@@ -119,7 +172,7 @@ func (s *shape) network() *network {
 			}
 		}
 	}
-	n.propagate(n.all, every) // every variable may stay, so none is left nothing
+	n.propagate(n.all, every, new(int)) // every variable may stay, so none is left nothing
 	s.net = n
 	return n
 }
@@ -132,8 +185,8 @@ func (n *network) join(b *shapes, i, j int) {
 		with = b.goingWith(s.vars[i].pkg, s.vars[j].pkg)
 		back = b.goingWith(s.vars[j].pkg, s.vars[i].pkg)
 	}
-	n.arcs[i] = append(n.arcs[i], arc{on: j, with: with, keeps: mine, stays: theirs})
-	n.arcs[j] = append(n.arcs[j], arc{on: i, with: back, keeps: theirs, stays: mine})
+	n.arcs[i] = append(n.arcs[i], arc{on: j, with: with, back: back, keeps: mine, stays: theirs})
+	n.arcs[j] = append(n.arcs[j], arc{on: i, with: back, back: with, keeps: theirs, stays: mine})
 }
 
 func (s *shape) releaseCount(i int) int {
@@ -216,12 +269,18 @@ func (b *shapes) goingWith(one, other version.Package) []bitset {
 		return rows
 	}
 	p, q := b.catalog[one], b.catalog[other]
+	accepts := make([]need, len(q.releases)) // what each of the other's asks of this one
+	for j := range accepts {
+		accepts[j].lo, accepts[j].hi = q.asks(j, one, len(p.releases))
+	}
+	stride := len(newBitset(len(q.releases)))
+	words := make(bitset, stride*len(p.releases)) // the rows, side by side
 	rows := make([]bitset, len(p.releases))
 	for i := range rows {
-		rows[i] = newBitset(len(q.releases))
+		rows[i] = words[i*stride : (i+1)*stride : (i+1)*stride]
 		lo, hi := p.asks(i, other, len(q.releases))
 		for j := lo; j < hi; j++ {
-			if low, high := q.asks(j, one, len(p.releases)); low <= i && i < high {
+			if accepts[j].lo <= i && i < accepts[j].hi {
 				rows[i].add(j)
 			}
 		}

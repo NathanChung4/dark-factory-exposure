@@ -62,6 +62,22 @@ func (s bitset) keep(o bitset) bool {
 	return dropped
 }
 
+// join adds the members of o, of the same size.
+func (s bitset) join(o bitset) {
+	for i, word := range o {
+		s[i] |= word
+	}
+}
+
+// common counts the members s and o share, both of the same size.
+func (s bitset) common(o bitset) int {
+	n := 0
+	for i, word := range o {
+		n += bits.OnesCount64(s[i] & word)
+	}
+	return n
+}
+
 // exceeds reports whether s has a member that o, of the same size, lacks.
 func (s bitset) exceeds(o bitset) bool {
 	for i, word := range s {

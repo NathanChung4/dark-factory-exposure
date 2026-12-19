@@ -49,10 +49,20 @@ type walk struct {
 	ledger     *ledger
 	running    map[version.Package][]*walker
 	upgrades   []Upgrade
+
+	closing allowance       // the work left for the searches
+	failed  map[sought]bool // sets searched for in vain
+}
+
+// sought is a search for a set that closes one advisory.
+type sought struct {
+	attempt
+	advisory int // its number among the package's
 }
 
 func newWalk(in Input) *walk {
-	w := &walk{ledger: newLedger(in.Slots), running: map[version.Package][]*walker{}, upgrades: []Upgrade{}}
+	w := &walk{ledger: newLedger(in.Slots), running: map[version.Package][]*walker{}, upgrades: []Upgrade{},
+		closing: allowance{closingWork}, failed: map[sought]bool{}}
 	shapes := newShapes(newCatalog(&in))
 	deployments := make(map[string]*Deployment, len(in.Deployments))
 	for i := range in.Deployments {
@@ -147,13 +157,21 @@ func (w *walk) set() bool {
 			continue
 		}
 		c.noSet = w.stamp(u)
-		set, ok := smallestSet(&u.a, w.ledger, c.at, c.closes)
-		if ok {
-			for _, s := range set {
-				w.add(u, s)
-			}
-			return true
+		// Deployments that run the same list, and have moved the same, share
+		// what a search found.
+		key := sought{attempt{u.a.shape, c.at, u.a.describe(), u.joined}, c.number}
+		if w.failed[key] {
+			continue
 		}
+		set, _ := smallestSet(&u.a, w.ledger, c.at, c.closes, &w.closing, true)
+		if set == nil {
+			w.failed[key] = true
+			continue
+		}
+		for _, s := range set {
+			w.add(u, s)
+		}
+		return true
 	}
 	return false
 }

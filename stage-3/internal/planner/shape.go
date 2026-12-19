@@ -32,6 +32,9 @@ type variable struct {
 	alone   bitset   // releases it may move to with no other moving, built on demand
 	single  int      // the release to prefer when it moves alone, -1 for none, unset before asked
 	sets    [][]step // those that do what moving alone does not, found on demand
+
+	closing  []step // the set among them that closes an exposure
+	hopeless bool   // none was found, and none is looked for again
 }
 
 type user struct {

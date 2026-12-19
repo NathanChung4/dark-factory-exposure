@@ -1,23 +1,26 @@
 package planner
 
 import (
-	"cmp"
+	"math"
 	"slices"
 
 	"exposure/internal/version"
 )
 
-// The bounds of one search, in choices tried, so that a plan's time does not
-// depend on how tangled the requirements are. Propagation settles what is forced,
-// so a chain costs one step a package at most. A search that reaches searchSteps
-// with nothing found gives up, and one that has found a set looks improveSteps
-// further for a smaller one. Reaching either takes many packages that require
-// each other within narrow ranges, with many releases that differ in what they
-// accept and require.
+// The searches of a plan are bounded by their work, in releases looked at, and
+// never by the clock, so that the same input gets the same plan in a bounded
+// time. A search draws on an allowance that the whole plan shares, so that one
+// hard deployment can have nearly all of it and a full fleet still ends in time.
 const (
-	searchSteps  = 1000
-	improveSteps = 100
+	closingWork = 80_000_000 // for the sets that close an exposure
+	aheadWork   = 5_000_000  // for the sets that only move further ahead
+	leastWork   = 100_000    // what each search may do when that is spent
+	firstWork   = 100_000    // for the preferred order to find a set
+	improveWork = 200_000    // for a plan to find a smaller set than the first
 )
+
+// allowance is the work left for the searches that share it.
+type allowance struct{ left int }
 
 // ledger is the slots a plan has taken.
 type ledger struct {
@@ -61,7 +64,8 @@ func (l *ledger) take(deploymentID string, pkg version.Package, state *packageSt
 }
 
 // search looks for a set of upgrades of one deployment that rule 3 allows to be
-// added together: branch and bound over the shape's network.
+// added together: depth-first over the shape's network, taking one release or
+// ruling it out, and keeping only sets smaller than the best so far.
 type search struct {
 	net   *network
 	free  []bitset // per variable, the releases whose slot is taken
@@ -71,21 +75,32 @@ type search struct {
 	best  int   // upgrades in the best set so far
 	found state // the best set, nil before one is found
 	least int   // no set holds fewer
-	steps int
-	until int // the step to give up at
+
+	work    int  // releases looked at
+	limit   int  // the most to do
+	improve int  // the most to do after finding a set, to find a smaller one
+	until   int  // the work to stop at
+	cut     bool // stopped with choices untried
+
+	wide     bool  // try first the releases that leave the others the most
+	failures []int // per variable, how often it was left with nothing
 
 	spare []state // one per depth
 }
 
 // smallestSet returns a set with the fewest upgrades that moves variable at to
 // one of the releases roots accepts and fits the slots left, adding nothing to
-// a. Of equally small sets it returns the first in order of preference.
-func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool) ([]step, bool) {
+// a; of equally small sets, the one it meets first, trying releases in order of
+// preference. The set is nil if it found none, and complete reports that it
+// stopped for want of nothing to try and not of work. An exact search goes on
+// for as long as the allowance does to show that no set is smaller; any other
+// looks only a little further.
+func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool, from *allowance, exact bool) (set []step, complete bool) {
 	if a.shape.vars[at].state == nil {
-		return nil, false
+		return nil, true
 	}
 	if l.left() == 0 && l.shared[a.shape.vars[at].pkg] == nil {
-		return nil, false // no slot is left, and none to join
+		return nil, true // no slot is left, and none to join
 	}
 	free := make([]bitset, len(a.shape.vars))
 	for i := range a.shape.vars {
@@ -99,7 +114,7 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool) ([]s
 		}
 	}
 	if wanted.empty() {
-		return nil, false
+		return nil, true
 	}
 	start := slices.Clone(net.all)
 	copy(net.releases(start, at), wanted)
@@ -117,16 +132,20 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool) ([]s
 		net.pinned(start, i, a.to[i])
 		changed = append(changed, i)
 	}
-	if !net.propagate(start, changed) {
-		return nil, false
+	s := &search{net: net, free: free, left: l.left(), begun: a.to, best: len(a.shape.vars) + 1,
+		failures: make([]int, len(a.shape.vars)), limit: max(from.left, leastWork), improve: improveWork}
+	if exact {
+		s.improve = s.limit
 	}
-	s := &search{net: net, free: free, left: l.left(), begun: a.to, best: len(a.shape.vars) + 1, until: searchSteps}
+	defer func() { from.left = max(0, from.left-s.work) }()
+	if net.propagate(start, changed, &s.work) >= 0 {
+		return nil, true
+	}
 	s.least = s.upgrades(start)
-	s.solve(start, 0)
+	s.run(start)
 	if s.found == nil {
-		return nil, false
+		return nil, !s.cut
 	}
-	var set []step
 	for i := range a.shape.vars {
 		if a.to[i] < 0 && !net.staying(s.found).has(i) {
 			for to := range net.releases(s.found, i).all() {
@@ -134,7 +153,21 @@ func smallestSet(a *assignment, l *ledger, at int, roots func(to int) bool) ([]s
 			}
 		}
 	}
-	return set, true
+	return set, !s.cut
+}
+
+// run searches in the order of preference, which finds small sets early. Where
+// that order gets nowhere it starts afresh, trying first the releases that leave
+// the others the most.
+func (s *search) run(start state) {
+	at := slices.Clone(start)
+	s.until = min(s.limit, s.work+firstWork)
+	s.solve(at, 0)
+	if s.found == nil && s.cut && s.work < s.limit {
+		s.wide, s.cut, s.until = true, false, s.limit
+		copy(at, start)
+		s.solve(at, 0)
+	}
 }
 
 // upgrades counts the variables that must move and do not already.
@@ -150,10 +183,64 @@ func (s *search) upgrades(at state) int {
 }
 
 // solve chooses releases for the variables that must move until each has one.
-// Those that need not move then stay.
+// Those that need not move then stay. It narrows at as it rules releases out.
 func (s *search) solve(at state, depth int) {
-	s.steps++
-	upgrades, slots, pick, choices := 0, 0, -1, 0
+	for {
+		upgrades, slots, pick := s.choose(at)
+		if upgrades >= s.best || slots > s.left {
+			return
+		}
+		if pick < 0 {
+			if s.found == nil {
+				s.until = min(s.limit, s.work+s.improve)
+			}
+			s.best, s.found = upgrades, slices.Clone(at)
+			return
+		}
+		if s.work >= s.until {
+			s.cut = true
+			return
+		}
+		to := s.value(at, pick)
+		if depth == len(s.spare) {
+			s.spare = append(s.spare, make(state, len(at)))
+		}
+		next := s.spare[depth]
+		copy(next, at)
+		s.net.pinned(next, pick, to)
+		if empty := s.net.propagate(next, []int{pick}, &s.work); empty >= 0 {
+			s.failures[empty]++
+		} else {
+			s.solve(next, depth+1)
+		}
+		if s.cut || s.best <= s.least {
+			return
+		}
+		// No release that requirements cannot tell from this one does better.
+		releases, kinds := s.net.releases(at, pick), s.net.shape.vars[pick].state.kinds
+		ruled := kinds[to]
+		for other := range releases.all() {
+			if kinds[other] == ruled {
+				releases.remove(other)
+			}
+		}
+		if releases.empty() && !s.net.staying(at).has(pick) {
+			return
+		}
+		if empty := s.net.propagate(at, []int{pick}, &s.work); empty >= 0 {
+			s.failures[empty]++
+			return
+		}
+	}
+}
+
+// choose returns how many upgrades and new slots every set from at takes at
+// least, and the variable to settle next, or -1 when each that must move has one
+// release left: the one with the fewest releases for what it and those beside it
+// have failed.
+func (s *search) choose(at state) (upgrades, slots, pick int) {
+	pick = -1
+	choices, failures := 0, 0
 	staying := s.net.staying(at)
 	for i := range s.begun {
 		if s.begun[i] >= 0 || staying.has(i) {
@@ -164,68 +251,55 @@ func (s *search) solve(at state, depth int) {
 		if !releases.meets(s.free[i]) {
 			slots++
 		}
-		if n := releases.count(); n > 1 && (pick < 0 || n < choices) {
-			pick, choices = i, n
+		n := releases.count()
+		if n == 1 {
+			continue
 		}
-	}
-	if upgrades >= s.best || slots > s.left {
-		return
-	}
-	if pick < 0 {
-		s.best, s.found = upgrades, slices.Clone(at)
-		s.until = min(s.until, s.steps+improveSteps)
-		return
-	}
-	if depth == len(s.spare) {
-		s.spare = append(s.spare, make(state, len(at)))
-	}
-	for _, to := range s.options(at, pick) {
-		if s.steps >= s.until || s.best <= s.least {
-			return
-		}
-		next := s.spare[depth]
-		copy(next, at)
-		s.net.pinned(next, pick, to)
-		if s.net.propagate(next, []int{pick}) {
-			s.solve(next, depth+1)
-		}
-	}
-}
-
-// options lists the releases variable i may move to, one of each kind that
-// requirements can tell apart: one whose slot is taken if there is one, then the
-// least exposed, then the newest. Those with a taken slot are tried first, then
-// those that force the fewest others to move.
-func (s *search) options(at state, i int) []int {
-	v := &s.net.shape.vars[i]
-	paid := func(to int) int {
-		if has(s.free[i], to) {
-			return 0
-		}
-		return 1
-	}
-	prefer := func(a, b int) int {
-		return cmp.Or(cmp.Compare(paid(a), paid(b)), cmp.Compare(v.state.risk[a], v.state.risk[b]), cmp.Compare(b, a))
-	}
-	best := map[kind]int{}
-	for to := range s.net.releases(at, i).all() {
-		if other, ok := best[v.state.kinds[to]]; !ok || prefer(to, other) < 0 {
-			best[v.state.kinds[to]] = to
-		}
-	}
-	staying := s.net.staying(at)
-	forces := make(map[int]int, len(best))
-	options := make([]int, 0, len(best))
-	for _, to := range best {
-		options = append(options, to)
-		for _, a := range s.net.arcs[i] {
-			if staying.has(a.on) && !a.keeps.has(to) {
-				forces[to]++
+		// Each neighbour still open counts once, and more for what has failed.
+		failed := 1
+		for k := range s.net.arcs[i] {
+			if on := s.net.arcs[i][k].on; s.net.releases(at, on).count() > 1 {
+				failed += 1 + s.failures[on] + s.failures[i]
 			}
 		}
+		if pick < 0 || n*failures < choices*failed {
+			pick, choices, failures = i, n, failed
+		}
 	}
-	slices.SortFunc(options, func(a, b int) int {
-		return cmp.Or(cmp.Compare(paid(a), paid(b)), cmp.Compare(forces[a], forces[b]), prefer(a, b))
-	})
-	return options
+	s.work += 4 * len(s.begun)
+	return upgrades, slots, pick
+}
+
+// value returns the release of variable i to try next: one whose slot is taken
+// before one that needs a new slot, then one that forces fewer others to move,
+// then the least exposed, then the newest. A wide search prefers, after the
+// slot, the release that leaves the others the most.
+func (s *search) value(at state, i int) int {
+	v := &s.net.shape.vars[i]
+	staying := s.net.staying(at)
+	best, bestPaid, bestScore, bestRisk := -1, 0, 0, math.Inf(1)
+	for to := range s.net.releases(at, i).all() {
+		paid := 1
+		if has(s.free[i], to) {
+			paid = 0
+		}
+		score := 0
+		for k := range s.net.arcs[i] {
+			a := &s.net.arcs[i][k]
+			switch {
+			case s.wide:
+				if a.with != nil {
+					score -= a.with[to].common(s.net.releases(at, a.on))
+				}
+			case staying.has(a.on) && !a.keeps.has(to):
+				score++
+			}
+		}
+		s.work += len(s.net.arcs[i]) / 4
+		risk := v.state.risk[to]
+		if best < 0 || paid < bestPaid || paid == bestPaid && (score < bestScore || score == bestScore && risk <= bestRisk) {
+			best, bestPaid, bestScore, bestRisk = to, paid, score, risk
+		}
+	}
+	return best
 }

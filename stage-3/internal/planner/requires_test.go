@@ -346,7 +346,7 @@ func TestTheSmallestSetIsTheSmallest(t *testing.T) {
 			ranges := judge.advisory(e.AdvisoryID).Ranges
 			set, _ := smallestSet(&a, l, at, func(to int) bool {
 				return !version.Inside(a.shape.vars[at].state.releases[to].Version, ranges)
-			})
+			}, &allowance{closingWork}, true)
 			want := judge.smallest(d, has, used, e)
 			if len(set) != want {
 				t.Fatalf("seed %d: a set of %d upgrades of %s closes %s, found %d\nholding %v\n%s",
@@ -464,29 +464,32 @@ func linked(ecosystem version.Ecosystem, packages, width, below, above int) Inpu
 	return in
 }
 
-// The specification allows a request a second. With one requirement a release a
-// plan takes about 300 ms or less; with up to ten on every release of every
-// package, about half a second. The limit leaves room for a loaded machine, and
-// still catches a search that has gone back to taking seconds.
+// The specification allows a request a second. A plan takes about 300 ms or less
+// where releases require a few others, and under a second where they require ten.
+// The limit leaves room for a loaded machine, and still catches a search that
+// has gone back to taking seconds.
 func TestFullVolumeWithRequirementsIsFast(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
-	for _, shape := range []struct{ width, below, above int }{
-		{1, 2, 3}, {1, 30, 2}, {3, 2, 3}, {10, 2, 3}, {10, 8, 9},
-	} {
-		for _, ecosystem := range []version.Ecosystem{version.Plain, version.Wren} {
-			for _, packages := range []int{30, 100} {
-				in := linked(ecosystem, packages, shape.width, shape.below, shape.above)
-				for name, policy := range map[string]func(Input) []Upgrade{"Plan": Plan, "StartingPolicy": StartingPolicy} {
-					started := time.Now()
-					got := policy(in)
-					took := time.Since(started)
-					t.Logf("%s %v, %s, %d packages, %d exposures: %d upgrades in %v",
-						name, shape, ecosystem, packages, len(in.Exposures), len(got), took)
-					if took > 1500*time.Millisecond && !raceDetector {
-						t.Errorf("%s %v, %s, %d packages: took %v", name, shape, ecosystem, packages, took)
-					}
-				}
+	timed := func(fleet string, in Input) {
+		for name, policy := range map[string]func(Input) []Upgrade{"Plan": Plan, "StartingPolicy": StartingPolicy} {
+			started := time.Now()
+			got := policy(in)
+			took := time.Since(started)
+			t.Logf("%s, %s, %d exposures: %d upgrades in %v", name, fleet, len(in.Exposures), len(got), took)
+			if took > 1500*time.Millisecond && !raceDetector {
+				t.Errorf("%s, %s: took %v", name, fleet, took)
 			}
 		}
+	}
+	for _, ecosystem := range []version.Ecosystem{version.Plain, version.Wren} {
+		for _, shape := range []struct{ width, below, above int }{
+			{1, 2, 3}, {1, 30, 2}, {3, 2, 3}, {10, 2, 3}, {10, 8, 9},
+		} {
+			for _, packages := range []int{30, 100} {
+				timed(fmt.Sprintf("%s %v of %d packages", ecosystem, shape, packages),
+					linked(ecosystem, packages, shape.width, shape.below, shape.above))
+			}
+		}
+		timed(fmt.Sprintf("%s ten random requirements a release", ecosystem), tied(ecosystem))
 	}
 }
