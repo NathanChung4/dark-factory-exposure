@@ -9,25 +9,45 @@
   <script src="/dashboard/app.js" defer></script>
 </head>
 <body>
-  <header class="top">
-    <h1>Exposure <span>Operations</span></h1>
-    <form id="open-form" autocomplete="off">
-      <label for="token">Ops token</label>
-      <div class="controls">
-        <input id="token" data-testid="dashboard-token" type="text" spellcheck="false"
-               autocapitalize="off" autocorrect="off">
-        <button type="submit" data-testid="dashboard-open">Open</button>
-        <button type="button" id="refresh" data-testid="dashboard-refresh" class="secondary" hidden>Refresh</button>
-      </div>
-    </form>
+  <header class="bar">
+    <div class="top">
+      <h1>Exposure <span>Operations</span></h1>
+      <form id="open-form" autocomplete="off">
+        <label for="token">Ops token</label>
+        <div class="controls">
+          <input id="token" data-testid="dashboard-token" type="text" spellcheck="false"
+                 autocapitalize="off" autocorrect="off">
+          <button type="submit" data-testid="dashboard-open">Open</button>
+          <button type="button" id="refresh" data-testid="dashboard-refresh" class="secondary" hidden>Refresh</button>
+        </div>
+      </form>
+    </div>
   </header>
 
   <main>
-    <noscript><p class="notice">This page needs JavaScript to read the fleet.</p></noscript>
-    <p id="token-error" data-testid="dashboard-error" class="alert" role="alert" hidden></p>
-    <p id="connection-error" class="alert" role="alert" hidden></p>
-    <p id="intro" class="notice">Enter the ops token to see what the fleet is exposed to.</p>
-    <p id="progress" class="progress" role="status"></p>
+    <noscript><p class="panel">This page needs JavaScript to read the fleet.</p></noscript>
+
+    <div id="intro" class="panel">
+      <h2>See what the fleet is exposed to</h2>
+      <p>This page shows how many published advisories affect what your deployments run, which
+         of them are overdue or being exploited, and the open exposures deployment by deployment.</p>
+      <p>Enter the ops token above and press <strong>Open</strong>. The token is kept only in this page.</p>
+    </div>
+
+    <div id="token-error" data-testid="dashboard-error" class="panel alert" role="alert" hidden>
+      <h2>That is not the ops token</h2>
+      <p>The service did not accept it, so nothing about the fleet is shown.</p>
+      <p>Paste the current ops token above (a team, feed or scanner token will not do) and press
+         <strong>Open</strong>.</p>
+    </div>
+
+    <div id="connection-error" class="panel alert" role="alert" hidden>
+      <h2>Could not read the fleet</h2>
+      <p>The service did not answer as expected. No figures are shown rather than old ones.</p>
+      <p>Check your connection and that the service is running, then press <strong>Refresh</strong>.</p>
+    </div>
+
+    <p id="progress" role="status"></p>
 
     <div id="fleet" hidden>
       <section aria-labelledby="summary-title">
@@ -37,8 +57,9 @@
           <div><dt>Open exposures</dt><dd id="open_exposures" data-testid="summary-open-exposures"></dd></div>
           <div class="warn"><dt>Overdue</dt><dd id="overdue" data-testid="summary-overdue"></dd></div>
           <div class="danger"><dt>Exploited, open</dt><dd id="exploited_open" data-testid="summary-exploited-open"></dd></div>
-          <div><dt>Risk</dt><dd id="risk" data-testid="summary-risk"></dd></div>
+          <div class="total"><dt>Risk</dt><dd id="risk" data-testid="summary-risk"></dd></div>
         </dl>
+        <p class="hint">Risk is the sum of the weights of the open exposures, so higher is worse.</p>
       </section>
 
       <section aria-labelledby="list-title">
@@ -54,20 +75,20 @@
             </select>
           </label>
         </div>
-        <p id="more" class="hint" hidden>Showing the first 50 exposures. There are more; narrow the list by ecosystem.</p>
-        <p id="empty" class="notice" hidden></p>
-        <table id="table" hidden>
-          <thead>
-            <tr>
-              <th scope="col">Deployment</th>
-              <th scope="col">Advisory</th>
-              <th scope="col">Package</th>
-              <th scope="col">Version</th>
-              <th scope="col">Fix by day</th>
-              <th scope="col">State</th>
+        <p id="count" class="hint" hidden></p>
+        <p id="empty" class="panel" hidden></p>
+        <table id="table" role="table" hidden>
+          <thead role="rowgroup">
+            <tr role="row">
+              <th scope="col" role="columnheader">Deployment</th>
+              <th scope="col" role="columnheader">Advisory</th>
+              <th scope="col" role="columnheader">Package</th>
+              <th scope="col" role="columnheader">Version</th>
+              <th scope="col" role="columnheader">Fix by day</th>
+              <th scope="col" role="columnheader">State</th>
             </tr>
           </thead>
-          <tbody id="rows" data-testid="exposures"></tbody>
+          <tbody id="rows" role="rowgroup" data-testid="exposures"></tbody>
         </table>
       </section>
     </div>

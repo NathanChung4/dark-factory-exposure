@@ -38,10 +38,10 @@ async function read() {
   if (ecosystem) {
     query.set("ecosystem", ecosystem);
   }
-  say("token-error", "");
-  say("connection-error", "");
-  byId("intro").hidden = true;
-  byId("progress").textContent = "Reading the fleet…";
+  for (const panel of ["intro", "token-error", "connection-error"]) {
+    byId(panel).hidden = true;
+  }
+  progress("Reading the fleet…");
   byId("fleet").setAttribute("aria-busy", "true");
 
   try {
@@ -55,29 +55,27 @@ async function read() {
       return;
     }
     clear();
-    if (problem instanceof NotOps) {
-      say("token-error", "That is not the ops token. Enter the current one and open again.");
-    } else {
-      say("connection-error", "Could not read the fleet. Check the connection, then refresh or open again.");
-    }
+    byId(problem instanceof NotOps ? "token-error" : "connection-error").hidden = false;
   }
   if (number === latest) {
-    byId("progress").textContent = "";
+    progress("");
     byId("fleet").removeAttribute("aria-busy");
   }
 }
 
-function say(id, message) {
-  const element = byId(id);
+// progress shows a message as a panel while there is nothing else to show, and
+// otherwise in the margin, where it moves nothing.
+function progress(message) {
+  const element = byId("progress");
   element.textContent = message;
-  element.hidden = !message;
+  element.className = message && byId("fleet").hidden ? "panel" : "";
 }
 
 // clear removes every part of the fleet from the page.
 function clear() {
   byId("fleet").hidden = true;
   for (const name of FIGURES) {
-    byId(name).textContent = "";
+    figure(name, "");
   }
   clearList();
 }
@@ -85,24 +83,40 @@ function clear() {
 function clearList() {
   byId("rows").replaceChildren();
   byId("table").hidden = true;
-  byId("more").hidden = true;
+  byId("count").hidden = true;
   byId("empty").hidden = true;
+}
+
+function figure(name, value) {
+  const element = byId(name);
+  element.textContent = String(value);
+  element.parentElement.classList.toggle("flagged", value > 0); // accents mark trouble only
 }
 
 function show(summary, list, ecosystem) {
   for (const name of FIGURES) {
-    byId(name).textContent = String(summary[name]);
+    figure(name, summary[name]);
   }
   clearList();
+  const shown = list.exposures.length;
   byId("rows").replaceChildren(...list.exposures.map((exposure) => row(exposure, summary.day)));
-  byId("table").hidden = list.exposures.length === 0;
-  byId("more").hidden = !list.has_more;
-  if (list.exposures.length === 0) {
-    say("empty", ecosystem
-      ? `No open exposures in ${ecosystem}.`
-      : "No open exposures. Nothing the fleet runs is affected by a published advisory.");
-  }
+  byId("table").hidden = shown === 0;
+  byId("count").textContent = countSentence(shown, list.has_more, ecosystem);
+  byId("count").hidden = shown === 0;
+  byId("empty").textContent = ecosystem
+    ? `No open exposures in ${ecosystem}.`
+    : "No open exposures. Nothing the fleet runs is affected by a published advisory.";
+  byId("empty").hidden = shown !== 0;
   byId("fleet").hidden = false;
+}
+
+function countSentence(shown, more, ecosystem) {
+  const where = ecosystem ? ` in ${ecosystem}` : "";
+  if (more) {
+    const advice = ecosystem ? "There are more." : "There are more; narrow the list by ecosystem.";
+    return `Showing the first ${shown} exposures${where}. ${advice}`;
+  }
+  return `Showing ${shown} ${shown === 1 ? "exposure" : "exposures"}${where}.`;
 }
 
 function row(exposure, today) {
@@ -113,14 +127,15 @@ function row(exposure, today) {
 
   const tr = document.createElement("tr");
   tr.dataset.testid = name;
+  tr.setAttribute("role", "row");
   tr.className = state;
   tr.append(
-    cell("Deployment", text(exposure.deployment_id)),
-    cell("Advisory", text(exposure.advisory_id)),
-    cell("Package", text(`${exposure.ecosystem} ${exposure.package}`, `${name}-package`)),
-    cell("Version", text(exposure.version, `${name}-version`)),
-    cell("Fix by day", text(String(exposure.fix_by), `${name}-due`), text(due, null, late > 0 ? "when late" : "when")),
-    cell("State", text(state, `${name}-state`, `badge ${state}`)),
+    cell("deployment", text(exposure.deployment_id)),
+    cell("advisory", text(exposure.advisory_id)),
+    cell("package", text(`${exposure.ecosystem} ${exposure.package}`, `${name}-package`)),
+    cell("version", text(exposure.version, `${name}-version`)),
+    cell("due", text(String(exposure.fix_by), `${name}-due`), text(due, null, late > 0 ? "when late" : "when")),
+    cell("state", text(state, `${name}-state`, `badge ${state}`)),
   );
   return tr;
 }
@@ -129,12 +144,11 @@ function days(count) {
   return count === 1 ? "1 day" : `${count} days`;
 }
 
-function cell(label, ...content) {
+function cell(column, ...content) {
   const td = document.createElement("td");
-  td.dataset.label = label;
-  const value = document.createElement("div");
-  value.append(...content);
-  td.append(value);
+  td.setAttribute("role", "cell");
+  td.className = column; // places the value in a phone's card
+  td.append(...content);
   return td;
 }
 
