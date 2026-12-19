@@ -537,10 +537,10 @@ def test_the_slowest_kinds_of_fleet(svc, kind, seed):
     judge_times(svc, what, slowest, 2, slots)
 
 
-def small_misses(model, plan, slots, most=3):
+def small_misses(model, plan, slots, most=4, deployments=DEPLOYMENTS):
     """What the plan left out though rule 3 and the slots allow it: {size: [(deployment, set)]},
     the sets of up to `most` upgrades that would close an exposure. One smallest set is given for
-    each package of a deployment that still has an exposure."""
+    each package of one of the `deployments` that still has an exposure."""
     upgrades = starting_policy.upgrades_of(plan)
     before, used, newer, inside = {}, model.slots(upgrades), {}, {}
     for d, p, v in upgrades:
@@ -548,7 +548,7 @@ def small_misses(model, plan, slots, most=3):
     closers = {}
     for d, a in model.open:
         p = model.advisories[a]["package"]
-        if p not in before.get(d, {}):
+        if d in deployments and p not in before.get(d, {}):
             closers.setdefault((d, p), set()).update(model.closers(d, a))
 
     def holds(q, v, wanted):
@@ -600,13 +600,13 @@ def small_misses(model, plan, slots, most=3):
 FEW = SLOW["few releases"]
 
 
-@pytest.mark.parametrize("seed", range(2))
+@pytest.mark.parametrize("seed", range(3))
 @pytest.mark.parametrize("change", [
     {}, {"ecosystem": CRANE, "releases": 12, "most": 3}, {"ecosystem": WREN, "runs": "first"},
     {"releases": 12, "around": "own", "old": .33}], ids=str)
 def test_the_smallest_sets_are_found_first(svc, change, seed):
     """D38: the size of the set counts, not that of the fleet. However much else there is to
-    search, no set of up to three upgrades is left out that would close an exposure."""
+    search, no set of up to four upgrades is left out that would close an exposure."""
     model = slow_fleet(svc, random.Random(f"few releases {seed}"), **{**FEW, **change})
     plan, took = svc.timed_plan(0, 1000)
     model.check_plan(plan, 0, 1000, sets=False)
@@ -615,9 +615,25 @@ def test_the_smallest_sets_are_found_first(svc, change, seed):
     used = model.slots(starting_policy.upgrades_of(plan))
     REPORT.append(f"smallest sets, few releases {change} {seed}: {took:.3f} s, "
                   f"{len(plan['upgrades'])} upgrades, {used} slots; "
-                  f"sets of 1, 2 and 3 missed: {counts}")
+                  f"sets of 1 to 4 missed: {counts}")
     example = next(filter(None, missed.values()), None)
-    assert not example, f"sets of 1, 2 and 3 missed: {counts}, such as {example[0]}"
+    assert not example, f"sets of 1 to 4 missed: {counts}, such as {example[0]}"
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_sets_of_five_are_sampled(svc, seed):
+    """D38: sets of five to twelve may be missed where package lists are longer than that. How
+    many is reported, on every tenth deployment: an exact count of larger ones takes too long."""
+    model = slow_fleet(svc, random.Random(f"few releases {seed}"), **FEW)
+    plan, _ = svc.timed_plan(0, 1000)
+    model.check_plan(plan, 0, 1000, sets=False)
+    missed = small_misses(model, plan, 1000, most=5, deployments=DEPLOYMENTS[::10])
+    counts = [len(sets) for sets in missed.values()]
+    REPORT.append(f"sets on 30 of 300 deployments, few releases {seed}: sets of 1 to 5 missed: "
+                  f"{counts}")
+    assert not any(counts[:4]), f"sets of 1 to 4 missed: {counts[:4]}"
+    if missed[5]:
+        pytest.xfail(f"D38: {counts[4]} sets of five missed, such as {missed[5][0]}")
 
 
 @pytest.mark.parametrize("kind", ["one slot", "few requirements", "old ones fit all"])
