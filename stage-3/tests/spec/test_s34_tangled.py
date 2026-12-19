@@ -1,5 +1,5 @@
 """§2 and Plans: plans in time, and with the rules kept, when releases require each other closely.
-What is asked of the hardest fleets is D33, D35 and D36, and of the starting policy D34.
+What is asked of the hardest fleets is D33 and D35 to D37, and of the starting policy D34.
 
 300 deployments run 30 packages each, 100 packages have 30 releases each, there are 600
 advisories, and every release requires others of its block of 30, up to the ten allowed. One
@@ -19,6 +19,7 @@ from versions import CRANE, HERON, PLAIN, WREN
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
 AIM = 0.6       # seconds for a plan at full volume (D33)
+ALONE = 0.75    # seconds for a plan of the slowest kinds of fleet, with no other request (D37)
 READ = 0.3      # seconds for a read while a plan is worked out (D36)
 
 
@@ -354,12 +355,12 @@ def plan_among_reads(svc, day, slots):
 
 
 def judge_times(svc, what, slowest, day, slots):
-    """The two limits for a plan, and the one for reads during it, as D33 and D36 set them."""
+    """The two limits for a plan, and the one for reads during it, as D36 and D37 set them."""
     loaded, during, alone = plan_among_reads(svc, day, slots)
     REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads in flight {loaded:.3f} s,"
                   f" the slowest read {during:.3f} s, without a plan {alone:.3f} s")
     assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
-    assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
+    assert slowest <= ALONE, f"a plan took {slowest:.2f} s, D37 allows {ALONE} s"
     # fifty threads of this client add a delay of their own, which `alone` shows
     assert during <= READ + alone, f"a read waited {during:.2f} s for a plan"
 
@@ -425,11 +426,11 @@ def test_every_deployment_runs_its_own_versions(svc, releases, most, width, seed
         pytest.xfail(f"D35: {missed} of 300 deployments could still close the exposure")
 
 
-# Kinds of fleet that took a plan 1.3 to 5.6 s. Every release requires `most` packages of its own
+# Kinds of fleet that took a plan up to 5.6 s. Every release requires `most` packages of its own
 # choice. `old`: what runs is among the first releases, this share of them. `width`: of a range, as
 # a share of the releases. `around`: a range is anywhere, holds the release's own number, or goes
 # on from there without end. `runs`: a deployment runs any 30 packages, the first 30, or the first
-# 30 at one number. `upto`: how far the advisories reach.
+# 30 at one number. `upto`: how far the advisories reach. `loose`: what runs fits with everything.
 SLOW = {
     "a search per list": dict(
         ecosystem=HERON, packages=45, releases=66, most=5, width=.15, around="anywhere", old=.10,
@@ -446,11 +447,24 @@ SLOW = {
     "gains after each purchase": dict(
         ecosystem=WREN, packages=30, releases=30, most=5, width=.50, around="anywhere", old=.60,
         runs="one number", advisories=300, spread=100, upto=.60, slots=30),
+    # Once the searches had a limit, these still took 0.7 to 1.2 s: gains, over and over.
+    "old ones fit all": dict(
+        ecosystem=HERON, packages=35, releases=80, most=8, width=.90, around="onward", old=.33,
+        runs="any", advisories=300, spread=10, upto=1.0, slots=1000, loose=True),
+    "one package exposed": dict(
+        ecosystem=CRANE, packages=60, releases=50, most=8, width=.90, around="onward", old=.33,
+        runs="first", advisories=300, spread=1, upto=1.0, slots=1000),
+    "few releases": dict(
+        ecosystem=HERON, packages=35, releases=10, most=2, width=.90, around="anywhere", old=.10,
+        runs="any", advisories=600, spread=30, upto=.33, slots=100),
+    "few requirements": dict(
+        ecosystem=HERON, packages=35, releases=80, most=3, width=.90, around="own", old=.60,
+        runs="first", advisories=600, spread=30, upto=.60, slots=300),
 }
 
 
 def slow_fleet(svc, rng, ecosystem, packages, releases, most, width, around, old, runs, advisories,
-               spread, upto, slots, count=300):
+               spread, upto, slots, loose=False, count=300):
     """Set up `count` deployments of one kind of SLOW, and give the model of them."""
     ids = DEPLOYMENTS[:count]
     body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
@@ -465,8 +479,9 @@ def slow_fleet(svc, rng, ecosystem, packages, releases, most, width, around, old
     names = [(ecosystem, f"p{i}") for i in range(packages)]
     calls = []
     for i, name in enumerate(names):
-        # what runs together requires each other: the first 30 packages, and the rest
-        near_by = [j for j in range(packages) if j != i and j // BLOCK == i // BLOCK]
+        # only packages that may run together require each other: the first 30, and the rest
+        near_by = [j for j in range(packages) if j != i
+                   and (runs == "any" or j // BLOCK == i // BLOCK)]
         for n in range(releases):
             wants = []
             for j in rng.sample(near_by, min(most, len(near_by))):
@@ -475,6 +490,8 @@ def slow_fleet(svc, rng, ecosystem, packages, releases, most, width, around, old
                 high = releases if around == "onward" else low + width
                 if n < old and around == "anywhere":    # what runs fits together
                     low, high = 0, old
+                if n < old and loose:
+                    low, high = 0, releases
                 wants.append((f"p{j}", text(low) if low > 0 else None,
                               text(max(high, 1)) if high < releases else None))
             model.release(name, text(n), 0, wants)
