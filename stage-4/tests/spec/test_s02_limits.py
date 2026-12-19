@@ -258,20 +258,22 @@ def test_the_past_at_full_volume(full):
 
 
 def test_fifty_pairs_of_days_at_once(full):
-    """50 reads in flight, each with an `as_of` and a `known` of its own, and each in time;
-    late scans between them keep the service from answering out of an old result."""
+    """50 requests in flight: reads with an `as_of` and a `known` of their own, and among them
+    late scans, so that the service cannot answer out of an old result. The scans come after
+    every day asked for, so they change none of the answers."""
     svc, model = full
     pairs = [(n * 37 % 170, n * 37 % 170 + 1 + n * 13 % (179 - n * 37 % 170)) for n in range(50)]
-    assert len(set(pairs)) == 50
-    for path, more in (("/exposures", {"limit": 500}), ("/summary", {}),
-                       ("/exposures", {"limit": 500, "after": "d200/A5"})):
-        for _ in range(3):
-            first = model.deployments["d7"]["running"]
-            ok(svc.scan("d7", first, model.day - 1))
-            model.scan("d7", first, model.day - 1)
+    assert len(set(pairs)) == 50 and max(known for _, known in pairs) < model.day
+    for turn, (path, more) in enumerate((("/exposures", {"limit": 500}), ("/summary", {}),
+                                         ("/exposures", {"limit": 500, "after": "d200/A5"}))):
+        for again in range(3):
+            late = [(d, model.deployments[d]["running"], model.day - 1 - n)
+                    for n, d in enumerate(DEPLOYMENTS[(3 * turn + again) * 14:][:14])]
             answers = together([lambda p=p: svc.get(path, OPS, as_of=p[0], known=p[1], **more)
-                                for p in pairs])
+                                for p in pairs] + [lambda s=s: svc.scan(*s) for s in late])
             assert all(a.status_code == 200 for a in answers)
+            for d, running, day in late:
+                model.scan(d, running, day)
             if path == "/summary":
                 for (as_of, known), answer in list(zip(pairs, answers))[::10]:
                     like(ok(answer), model.summary(as_of, known))

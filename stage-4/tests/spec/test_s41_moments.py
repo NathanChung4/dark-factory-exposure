@@ -5,7 +5,7 @@ import random
 import pytest
 
 from model import Both, Play
-from support import deployment, like, recorded
+from support import deployment, fleet, kill_and_start, like, ok, recorded
 from versions import PLAIN, WREN
 
 LIBZ = (WREN, "libz")
@@ -24,6 +24,13 @@ def both(svc):
 
 def runs(version):
     return {LIBZ: version} if version else {}
+
+
+def move(svc):
+    """Export, reset, import."""
+    document = ok(svc.get("/_test/export"))
+    ok(svc.reset(fleet()), 204)
+    ok(svc.send("POST", "/_test/import", body=document), 204)
 
 
 def opened(both, want, d="d1", a="A1"):
@@ -156,6 +163,22 @@ def test_every_scan_of_a_day_counts(both, order, want):
         opened(both, {4: 3, 5: want, 11: want}, d)
 
 
+def test_a_late_scan_keeps_the_order_of_a_later_day(both):
+    """Day 5 has an amendment and then a scan, which close the exposure and open it again.
+    What a late scan of day 4 says must not turn the two around, nor after an import."""
+    for d in ("d1", "d2"):
+        both.scan(d, runs("1.0.0"), 3)
+    both.amend("A1", 5, [("1.5.0", "2.0.0")])
+    for d in ("d1", "d2"):
+        both.scan(d, runs("1.5.0"), 5)
+    both.plan(0, day=9)
+    both.scan("d1", runs("1.0.0"), 4)
+    move(both.svc)
+    both.scan("d2", runs("1.0.0"), 4)
+    for d in ("d1", "d2"):
+        opened(both, {3: 3, 4: 3, 5: 5, 9: 5}, d)
+
+
 def test_a_late_scan_after_those_of_its_day_before_those_of_the_next(both):
     for day, version in ((4, "1.0.0"), (5, "2.0.0"), (6, "1.0.0")):
         both.scan("d1", runs(version), day)
@@ -233,7 +256,12 @@ def tight(both, rng, events, gaps=(0, 0, 0, 0, 1, 1, 2, 4)):
         low, high = rng.choice([(None, "2.0.0"), ("2.0.0", None), ("2.0.0", "3.0.0"),
                                 (None, None), ("1.0.0", "2.0.0"), ("3.0.0", None)])
         return [(low, high)]
-    for _ in range(events):
+    for n in range(events):
+        if n % 50 == 49:                     # moved, then killed, in the middle of its days
+            move(both.svc)
+        elif n % 50 == 24:
+            kill_and_start()
+            both.svc.reconnect()
         day = model.day + rng.choice(gaps)
         kind = rng.choice(["scan"] * 4 + ["late"] * 4 + ["amend"] * 3 + ["advise", "flag",
                                                                          "withdraw", "accept"])
