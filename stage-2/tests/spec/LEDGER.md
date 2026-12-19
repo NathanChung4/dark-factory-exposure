@@ -6,7 +6,8 @@ of §1. All stage 1 checks run against this service too.
 
 Run everything against a container built from a commit: `stage-2/tests/spec/run.sh [commit]`.
 The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out and
-takes about a minute and a half. The quarters print their scores after the run.
+takes about three minutes. The quarters print their scores after the run, the export and import of
+54,000 scans their times.
 Or against a service that is already up, with `CONTAINER` naming the container the restart
 checks may kill:
 
@@ -148,7 +149,7 @@ Chromium. The run ends with its slowest request.
 | 123 | 13 | the teams, deployments and tokens of the reset, every release, advisory, scan, change, new token, exposure and plan, the highest accepted `day`, and the completed responses of §12 | `test_s13_state::test_import_restores_everything` |
 | 124 | 13 | A successful import returns `204`. | `test_s13_state::test_import_restores_everything` |
 | 125 | 13 | After an import, the service behaves as the exporting one would have. | `test_s13_state::test_an_imported_service_plans_as_the_exporter_would`<br>`test_s13_state::test_a_reset_and_an_import_survive_a_kill`<br>`test_s13_state::test_import_restores_everything` |
-| 126 | 13 | An import of a document the service did not produce is `422 validation_failed` and changes nothing. | `test_s13_state::test_a_document_the_service_did_not_produce` |
+| 126 | 13 | An import of a document the service did not produce is `422 validation_failed` and changes nothing. | `test_s27_altered::test_every_edit_is_refused`<br>`test_s27_altered::test_parts_of_two_documents`<br>`test_s27_altered::test_text_around_a_document`<br>`test_s27_altered::test_a_refused_document_leaves_nothing_for_a_restart`<br>`test_s13_state::test_a_document_the_service_did_not_produce` |
 | 127 | 14 | The following policy satisfies this document. | `test_quarters::test_default_quarter` (played with the starting policy, every rule checked) |
 | 128 | 14 | list each open exposure on a deployment whose windows include the plan's day and which some released version newer than the one the deployment runs would close | `test_s14_starting_policy::test_random_fleets`<br>`test_s14_starting_policy::test_an_exposure_nothing_closes_takes_no_slot` |
 | 129 | 14 | Rank them by weight on that day, highest first | `test_s14_starting_policy::test_weights_are_those_of_the_plans_day`<br>`test_s14_starting_policy::test_random_fleets` |
@@ -224,7 +225,7 @@ Chromium. The run ends with its slowest request.
 | 194 | Freezes | A freeze takes an `Idempotency-Key` as in §12. | `test_s23_freezes::test_a_repeated_freeze`<br>`test_s12_retries::test_key_lengths`<br>`test_s13_state::test_a_kill_loses_nothing` |
 | 195 | Freezes | A deployment is frozen on every day from `from` to `until` of each of its freezes. | `test_s23_freezes::test_a_freeze_from_its_first_day_to_its_last`<br>`test_s23_freezes::test_freezes_add_up`<br>`test_s13_state::test_yanks_and_freezes_still_hold` |
 | 196 | Freezes | On a day it is frozen, a plan has no upgrade of it, whatever its windows | `test_s23_freezes::test_a_frozen_deployment_is_left_out_whatever_its_windows`<br>`test_s10_plans::test_random_fleets_match_the_model` |
-| 197 | Upgrades | `POST /_test/import` also accepts a document exported by the stage-1 service. | `test_s25_upgrade::test_everything_is_there_in_plain`<br>`test_s25_upgrade::test_a_fresh_stage_1_service`<br>`test_s25_upgrade::test_an_altered_stage_1_document` |
+| 197 | Upgrades | `POST /_test/import` also accepts a document exported by the stage-1 service. | `test_s25_upgrade::test_everything_is_there_in_plain`<br>`test_s25_upgrade::test_a_fresh_stage_1_service`<br>`test_s27_altered::test_the_same_document_written_anew`<br>`test_s27_altered::test_every_edit_is_refused`<br>`test_s25_upgrade::test_an_altered_stage_1_document` |
 | 198 | Upgrades | Every package in it is in `plain` | `test_s25_upgrade::test_everything_is_there_in_plain` |
 | 199 | Upgrades | and the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_rules_go_on_from_before`<br>`test_s25_upgrade::test_a_stage_1_quarter_ends_here` |
 | 200 | Upgrades | A response completed before the export is repeated exactly as it was. | `test_s25_upgrade::test_answers_from_before_are_repeated_byte_for_byte` |
@@ -254,7 +255,7 @@ Chromium. The run ends with its slowest request.
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D20 for stage 2.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D21 for stage 2.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -263,7 +264,7 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D20 for stage 2.
 - D5. `windows` and `ranges` keep the order given. Empty `teams` and `deployments` in a reset are accepted. Checks: `test_changes`, `test_advisory_round_trip`, `test_reset_accepts_empty_lists`.
 - D6. An exposure stays the same while the deployment keeps running the package inside the advisory's ranges, even when the version changes. Check: `test_a_change_of_version_keeps_the_exposure`.
 - D7. An unknown route is 404 `not_found`; a known route with another method is 405 `method_not_allowed`. Check: `test_unknown_route_and_method`.
-- D8. The export carries a digest and still imports after a client parses and re-serialises it; anything altered, truncated or foreign is 422 and changes nothing. Checks: `test_import_restores_everything`, `test_a_document_the_service_did_not_produce`.
+- D8. The export carries a digest and still imports after a client parses and re-serialises it; anything altered, truncated or foreign is 422 and changes nothing. Checks: `test_import_restores_everything`, `test_the_same_document_written_anew`, `test_a_document_the_service_did_not_produce`.
 - D9. A record reaches the kernel with `write` before the response; `fsync` runs in the background. Check: `test_every_answered_write_survives_a_kill`.
 - D10. `/_test/` endpoints need no token and no key. Checks: `test_import_restores_everything`, every reset.
 - D11. §3 says "an integer 0 or more" with no upper limit. The service accepts every day up to its 64-bit range and answers 422 beyond it. A recorded gap against the literal text. Check: `test_days_past_the_64_bit_range`.
@@ -276,8 +277,10 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D20 for stage 2.
 - D18. A freeze changes plans only. Check: `test_a_freeze_changes_plans_only`.
 - D19. After a stage 1 import new answers carry `"ecosystem": "plain"`; a retry of a request completed before the export returns the stage 1 bytes. Checks: `test_everything_is_there_in_plain`, `test_answers_from_before_are_repeated_byte_for_byte`.
 - D20. `dashboard-error` is only for a token that is not the ops token, also one that stops being it before a refresh; a network failure shows its own message elsewhere. The figures always cover the whole fleet. Checks: `test_a_token_replaced_before_a_refresh`, `test_a_lost_connection_is_not_a_wrong_token`, `test_the_ecosystem_select`.
+- D21. "A document the service did not produce" includes its own export with a member removed, set to null, spelled in other letters, given twice or added, at any depth, whether or not the decoded state would be the same. This holds for the stage 2 document and for a stage 1 document imported here. `stage-1/` accepts some of these edits and keeps that gap, because its folder is frozen. Checks: `test_s27_altered.py`, which generates the edits from the documents.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
 
+- §13 and numbers: a JSON client may write the `24` of an export as `24.0` or `2.4e1`. Whether that is still the document the service produced is open. Not checked.
 - §9 does not say what an unknown or repeated query parameter does. Not checked.

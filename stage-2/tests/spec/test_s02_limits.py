@@ -3,17 +3,19 @@
 `Service.send` holds every answer to 1 s (10 s for reset and import), so these checks only
 have to load the service. The export has no longer limit in §2."""
 import random
+import time
 
 import pytest
 
 from model import Model
-from support import (FEED, IN_FLIGHT, OPS, SCANNER, Service, advisory, deployment, kill_and_start,
-                     like, ok, team_token, together)
+from support import (FEED, IN_FLIGHT, OPS, REPORT, SCANNER, Service, advisory, deployment,
+                     kill_and_start, like, ok, team_token, together)
 from versions import ECOSYSTEMS
 
 TEAMS = [f"t{n}" for n in range(20)]
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 NAMES = [(ECOSYSTEMS[n % 4], f"lib{n}") for n in range(100)]
+SCANS = {}      # what some of the scans reported: {(deployment, day): running}
 
 
 def text(name, n):
@@ -25,7 +27,8 @@ def text(name, n):
 @pytest.fixture(scope="module")
 def full():
     """20 teams, 300 deployments of 30 packages, 100 packages, 3,000 releases, 600 advisories
-    and 180 days, with a plan of 1,000 slots a day and 20 scans a day."""
+    and 180 days, with a plan of 1,000 slots a day and a scan of every deployment a day: 54,000
+    scans, whose answers the service keeps for retries."""
     rng = random.Random(5)
     svc = Service()
     body = {"teams": [{"team_id": t, "token": team_token(t)} for t in TEAMS],
@@ -34,6 +37,7 @@ def full():
             "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
     ok(svc.reset(body), 204)
     model = Model(body)
+    scans = 0
 
     def release(name, n, day):
         ok(svc.release(name, text(name, n), day), 201)
@@ -81,6 +85,18 @@ def full():
             running = {**model.deployments[d]["running"], **new}
             ok(svc.scan(d, running, day))
             model.scan(d, running, day)
+        # The others run what they ran, so for the model nothing changes.
+        rest = [d for d in DEPLOYMENTS if d not in moved] if day else DEPLOYMENTS
+        scans += len(moved) if day else 0
+        for answer in together([lambda d=d: svc.scan(d, model.deployments[d]["running"], day,
+                                                     key=f"{d} on {day}") for d in rest]):
+            ok(answer)
+        for d in rest:
+            model.deployments[d]["last_scan_day"] = day
+        SCANS.update({(d, day): model.deployments[d]["running"] for d in rest[::25]
+                      if day % 30 == 0})
+        scans += len(rest)
+    assert scans == 54_000
     yield svc, model
     svc.close()
 
@@ -125,9 +141,25 @@ def test_fifty_in_flight_at_full_volume(full):
 
 def test_export_and_import_at_full_volume(full):
     svc, model = full
-    document = ok(svc.get("/_test/export"))            # 1 s: §2 gives the export no more
-    ok(svc.send("POST", "/_test/import", body=document), 204)
+
+    def stored():
+        """The kept answers of old scans. The scans are stale by now, so a lost answer shows."""
+        answers = [svc.scan(d, running, day, key=f"{d} on {day}")
+                   for (d, day), running in SCANS.items()]
+        return [(ok(a), a.content)[1] for a in answers]
+
+    first = stored()
+    assert len(first) > 60
+    began = time.perf_counter()
+    document = svc.get("/_test/export")                # 1 s: §2 gives the export no more
+    exported = time.perf_counter() - began
+    ok(document)
+    began = time.perf_counter()
+    ok(svc.send("POST", "/_test/import", raw=document.text), 204)
+    REPORT.append(f"54,000 scans: export {exported:.3f} s, {len(document.content) / 1e6:.1f} MB; "
+                  f"import {time.perf_counter() - began:.3f} s")
     assert svc.exposures() == model.exposures()
+    assert stored() == first
 
 
 def test_restart_at_full_volume(full):
