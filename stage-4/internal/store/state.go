@@ -3,6 +3,7 @@ package store
 import (
 	"maps"
 	"slices"
+	"sync/atomic"
 
 	"exposure/internal/version"
 )
@@ -25,6 +26,10 @@ type State struct {
 	since    int64 // the first day the past can be read for
 	floor    int64 // the last day of an imported document of an earlier stage
 	installs installs
+
+	// today is the summary of the state as it stands, once one has been
+	// counted, until the next change. Readers that share the lock set it.
+	today atomic.Pointer[Summary]
 }
 
 type deployment struct {

@@ -353,7 +353,7 @@ func (s *State) restoreAdvisories(shots []advisorySnapshot, numbered bool) error
 	}
 	for _, shot := range shots {
 		id := packageID(shot.Ecosystem, shot.Package)
-		a := &advisory{doc: Advisory{Publication: shot.Publication}, pkg: id}
+		a := &advisory{doc: Advisory{Publication: shot.Publication}, pkg: id, number: s.installs.number(id)}
 		a.doc.Ecosystem = string(id.Ecosystem)
 		if shot.ExploitedDay != nil {
 			a.flagged = *shot.ExploitedDay
@@ -468,6 +468,10 @@ func (shot snapshot) restore(written string) (*State, error) {
 	if err := s.installs.load(shot.Lists); err != nil {
 		return nil, err
 	}
+	// Before the exposures, which keep what was accepted of them.
+	for _, a := range shot.Acceptances {
+		s.acceptances.add(a)
+	}
 	for _, d := range shot.Deployments {
 		restored := &deployment{
 			id:          d.DeploymentID,
@@ -478,7 +482,7 @@ func (shot snapshot) restore(written string) (*State, error) {
 			freezes:     d.Freezes,
 		}
 		for _, e := range d.Exposures {
-			restored.exposures = append(restored.exposures, exposure{e.Advisory, e.Opened})
+			restored.exposures = append(restored.exposures, s.exposureOf(restored.id, s.advisories[e.Advisory], e.Opened))
 		}
 		if d.LastScanDay != nil {
 			restored.installed = s.installs.intern(d.Packages)
@@ -501,9 +505,6 @@ func (shot snapshot) restore(written string) (*State, error) {
 		}
 		s.deployments[restored.id] = restored
 		s.deploymentIDs = append(s.deploymentIDs, restored.id)
-	}
-	for _, a := range shot.Acceptances {
-		s.acceptances.add(a)
 	}
 	s.attempts = shot.Attempts
 	for _, day := range shot.PlannedDays {

@@ -5,8 +5,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-
-	"exposure/internal/version"
 )
 
 // forever is a day of knowledge that leaves nothing out.
@@ -193,15 +191,22 @@ func (o *openings) latest(day, known int64) (int64, bool) {
 }
 
 // openOn calls found, by advisory id, for each exposure open in the reading of a
-// deployment that was then running these versions.
-func (h *history) openOn(r reading, running map[version.Package]version.Version, found func(*advisory, exposure)) {
+// deployment that then ran the list. byNumber has a nil for every package, and
+// has again when openOn returns.
+func (h *history) openOn(r reading, list *install, byNumber []*component, found func(*advisory, exposure)) {
+	for _, c := range list.parts {
+		byNumber[c.number] = c
+	}
 	for i := range h.openings {
 		o := &h.openings[i]
-		if v, runs := running[o.of.pkg]; !o.of.covers(r.moment, v, runs) {
+		if c := byNumber[o.of.number]; c == nil || !o.of.covers(r.moment, c.version, true) {
 			continue
 		}
 		if opened, ok := o.latest(r.day, r.known); ok {
-			found(o.of, exposure{o.Advisory, opened})
+			found(o.of, exposure{Advisory: o.Advisory, Opened: opened, of: o.of, accepted: -1})
 		}
+	}
+	for _, c := range list.parts {
+		byNumber[c.number] = nil
 	}
 }

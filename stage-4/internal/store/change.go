@@ -56,6 +56,7 @@ func (c TokenChange) caller() Caller {
 // apply carries out a change the request's checks have already allowed.
 func (s *State) apply(c Change) {
 	s.Day = max(s.Day, c.Day) // a late scan has an earlier day
+	s.today.Store(nil)
 	switch {
 	case c.Token != nil:
 		s.tokens.give(c.Token.caller(), c.Token.Token)
@@ -76,7 +77,7 @@ func (s *State) apply(c Change) {
 	case c.Yank != nil:
 		s.yank(*c.Yank)
 	case c.Acceptance != nil:
-		s.acceptances.add(*c.Acceptance)
+		s.accept(*c.Acceptance)
 	case c.Freeze != nil:
 		d := s.deployments[c.Freeze.DeploymentID]
 		d.freezes = append(d.freezes, freeze{c.Freeze.From, c.Freeze.Until})

@@ -28,6 +28,7 @@ type install struct {
 type component struct {
 	pkg     version.Package
 	version version.Version
+	number  int // of the package
 }
 
 func (in *install) find(pkg version.Package) (int, bool) {
@@ -48,14 +49,10 @@ func (in *install) version(pkg version.Package) (version.Version, bool) {
 // packages returns the list as a map.
 func (in *install) packages() map[version.Package]version.Version {
 	packages := make(map[version.Package]version.Version, len(in.parts))
-	in.addTo(packages)
-	return packages
-}
-
-func (in *install) addTo(packages map[version.Package]version.Version) {
 	for _, c := range in.parts {
 		packages[c.pkg] = c.version
 	}
+	return packages
 }
 
 // installs holds every list scanned since the reset, in the order first seen,
@@ -65,13 +62,25 @@ type installs struct {
 	bySum      map[[sha256.Size]byte]*install // by the sum of the encoded list
 	log        blockLog
 	components map[installed]*component
+	// numbers counts the packages from 0, in the order first seen in a list or
+	// an advisory, so that a package can be looked up without hashing its name.
+	numbers map[version.Package]int
+}
+
+func (t *installs) number(pkg version.Package) int {
+	n, ok := t.numbers[pkg]
+	if !ok {
+		n = len(t.numbers)
+		t.numbers[pkg] = n
+	}
+	return n
 }
 
 // installed is one entry of a list: ecosystem, package and version as written.
 type installed [3]string
 
 func newInstalls() installs {
-	return installs{bySum: map[[sha256.Size]byte]*install{}, components: map[installed]*component{}}
+	return installs{bySum: map[[sha256.Size]byte]*install{}, components: map[installed]*component{}, numbers: map[version.Package]int{}}
 }
 
 // intern returns the install of a scan's packages, which were validated.
@@ -100,7 +109,7 @@ func (t *installs) add(data []byte, entries []installed) *install {
 		c, ok := t.components[e]
 		if !ok {
 			id := packageID(e[0], e[1])
-			c = &component{id, mustParse(id.Ecosystem, e[2])}
+			c = &component{id, mustParse(id.Ecosystem, e[2]), t.number(id)}
 			t.components[e] = c
 		}
 		in.parts[i] = c

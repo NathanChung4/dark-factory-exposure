@@ -11,6 +11,7 @@ import (
 type advisory struct {
 	doc     Advisory // as it stands
 	pkg     version.Package
+	number  int     // of the package
 	terms   []terms // as published, then after each amendment or withdrawal
 	flagged int64   // day of the request that flagged it, when it is flagged
 }
@@ -48,14 +49,15 @@ func bound(ecosystem version.Ecosystem, text *string) *version.Version {
 	return &v
 }
 
-// termsAt returns what the advisory says at the moment, if it is published then.
-func (a *advisory) termsAt(moment int) (terms, bool) {
+// termsAt returns what the advisory says at the moment, or nil if it is not
+// published then.
+func (a *advisory) termsAt(moment int) *terms {
 	for i := len(a.terms) - 1; i >= 0; i-- {
 		if a.terms[i].event < moment {
-			return a.terms[i], true
+			return &a.terms[i]
 		}
 	}
-	return terms{}, false
+	return nil
 }
 
 // covers reports whether running its package at v, if it runs at all, is an
@@ -64,8 +66,8 @@ func (a *advisory) covers(moment int, v version.Version, runs bool) bool {
 	if !runs {
 		return false
 	}
-	t, published := a.termsAt(moment)
-	return published && version.Inside(v, t.ranges)
+	t := a.termsAt(moment)
+	return t != nil && version.Inside(v, t.ranges)
 }
 
 // exploitedBy reports whether the advisory had been exploited by day, as far as
@@ -82,7 +84,7 @@ func (s *State) momentAfter(day int64) int {
 func (s *State) publish(published Publication) {
 	id := packageID(published.Ecosystem, published.Package)
 	published.Ecosystem = string(id.Ecosystem)
-	a := &advisory{doc: Advisory{Publication: published}, pkg: id}
+	a := &advisory{doc: Advisory{Publication: published}, pkg: id, number: s.installs.number(id)}
 	s.advisories[published.ID] = a
 	s.byPackage[id] = append(s.byPackage[id], a)
 	s.revise(a, terms{
@@ -138,7 +140,7 @@ func (s *State) revise(a *advisory, next terms) {
 		switch {
 		case holds && !open:
 			d.history.start(a, s.Day, s.Day)
-			d.exposures = slices.Insert(d.exposures, i, exposure{a.doc.ID, s.Day})
+			d.exposures = slices.Insert(d.exposures, i, s.exposureOf(d.id, a, s.Day))
 		case !holds && open:
 			d.exposures = slices.Delete(d.exposures, i, i+1)
 		}

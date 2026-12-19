@@ -411,6 +411,19 @@ func TestReadsMatchAReplayOfEveryRequest(t *testing.T) {
 			if r.IntN(60) == 0 {
 				h.state = reimported(t, h.state)
 			}
+			// Today's summary is kept between changes and counts from what
+			// each open exposure holds: after any change it must still say what
+			// counting afresh and a replay of everything say.
+			today := h.state.Summary(nil, nil)
+			if fresh := h.state.count(h.state.reading(nil, nil)); today != fresh {
+				t.Fatalf("seed %d after %+v: kept %+v, counted %+v", seed, change, today, fresh)
+			}
+			if r.IntN(10) == 0 {
+				day := h.state.Day
+				if got, want := stateAnswers(h.state, nil, nil), modelAnswers(requests, day, day)[day]; got != want {
+					t.Fatalf("seed %d after %+v:\n got %+v\nwant %+v", seed, change, got, want)
+				}
+			}
 		}
 
 		highest := h.state.Day

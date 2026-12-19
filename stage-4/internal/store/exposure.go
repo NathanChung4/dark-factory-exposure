@@ -10,6 +10,19 @@ import (
 type exposure struct {
 	Advisory string
 	Opened   int64
+
+	// Kept at hand, since a summary counts every open exposure: the advisory,
+	// and for one open now the highest until of its acceptances, -1 without any.
+	of       *advisory
+	accepted int64
+}
+
+func (s *State) exposureOf(deploymentID string, a *advisory, opened int64) exposure {
+	e := exposure{Advisory: a.doc.ID, Opened: opened, of: a, accepted: -1}
+	if until, ok := s.acceptances.highest(deploymentID, a.doc.ID); ok {
+		e.accepted = until
+	}
+	return e
 }
 
 // fixDays is how long an exposure of this severity may stay open (§9).
@@ -115,7 +128,7 @@ func (s *State) settle(d *deployment) {
 	d.exposures = nil
 	for _, a := range s.covering(last.list, len(s.changes)).list {
 		opened, _ := d.history.opening(a).latest(s.Day, s.Day)
-		d.exposures = append(d.exposures, exposure{a.doc.ID, opened})
+		d.exposures = append(d.exposures, s.exposureOf(d.id, a, opened))
 	}
 	slices.SortFunc(d.exposures, func(a, b exposure) int { return strings.Compare(a.Advisory, b.Advisory) })
 }

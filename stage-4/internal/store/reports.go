@@ -3,8 +3,6 @@ package store
 import (
 	"slices"
 	"sort"
-
-	"exposure/internal/version"
 )
 
 // Weight factors of the specification (§11).
@@ -50,7 +48,7 @@ func (s *State) Exposures(q ExposureQuery) (page []Exposure, more bool) {
 			list = list[i:]
 		}
 		for _, e := range list {
-			if q.Ecosystem != "" && string(s.advisories[e.Advisory].pkg.Ecosystem) != q.Ecosystem {
+			if q.Ecosystem != "" && string(e.of.pkg.Ecosystem) != q.Ecosystem {
 				continue
 			}
 			if len(page) == q.Limit {
@@ -99,7 +97,7 @@ func (s *State) at(d *deployment, r reading) standing {
 	}
 	then := d.history.before(r)
 	if then.installed != nil {
-		d.history.openOn(r, then.installed.packages(), func(_ *advisory, e exposure) {
+		d.history.openOn(r, then.installed, make([]*component, len(s.installs.numbers)), func(_ *advisory, e exposure) {
 			then.exposures = append(then.exposures, e)
 		})
 	}
@@ -120,8 +118,8 @@ func (h *history) before(r reading) standing {
 }
 
 func (s *State) exposureView(deploymentID string, then standing, e exposure, r reading) Exposure {
-	a := s.advisories[e.Advisory]
-	terms, _ := a.termsAt(r.moment)
+	a := e.of
+	terms := a.termsAt(r.moment)
 	version, _ := then.installed.version(a.pkg)
 	via := s.via(then.installed, a.pkg)
 	if via == nil {
@@ -148,33 +146,54 @@ func (s *State) exposureView(deploymentID string, then standing, e exposure, r r
 // and known are as in an ExposureQuery.
 func (s *State) Summary(asOf, known *int64) Summary {
 	r := s.reading(asOf, known)
+	if r.past {
+		return s.count(r)
+	}
+	// Many reads ask for it between two changes, some beside a plan.
+	if kept := s.today.Load(); kept != nil {
+		return *kept
+	}
+	sum := s.count(r)
+	s.today.Store(&sum)
+	return sum
+}
+
+// count works out the summary of a reading.
+func (s *State) count(r reading) Summary {
 	sum := Summary{Day: r.day}
-	var deployment string // the one being counted
-	var criticality int64 // and its criticality
-	count := func(a *advisory, e exposure) {
-		terms, _ := a.termsAt(r.moment)
-		weight := criticality * terms.severity
+	var criticality int64 // of the deployment being counted
+	add := func(e exposure, severity int64, accepted bool) {
+		weight := criticality * severity
 		sum.OpenExposures++
-		if a.exploitedBy(r.day, r.known) {
+		if e.of.exploitedBy(r.day, r.known) {
 			sum.ExploitedOpen++
 			weight *= exploitedFactor
 		}
 		switch {
-		case s.AcceptedUntil(deployment, e.Advisory, r.day, r.known) != nil:
-			weight = 0 // accepted: still open, and no risk
-		case r.day > e.Opened+fixDays(terms.severity):
+		case accepted:
+			weight = 0 // still open, and no risk
+		case r.day > e.Opened+fixDays(severity):
 			sum.Overdue++
 			weight *= overdueFactor
 		}
 		sum.Risk += weight
 	}
-	running := map[version.Package]version.Version{} // refilled for each past deployment
+	var acceptedOf map[string][]reach                       // the same deployment's acceptances
+	byNumber := make([]*component, len(s.installs.numbers)) // for openOn
+	past := func(a *advisory, e exposure) {
+		terms := a.termsAt(r.moment)
+		accepted := false
+		if acceptedOf != nil {
+			_, accepted = covered(acceptedOf[e.Advisory], r.day, r.known)
+		}
+		add(e, terms.severity, accepted)
+	}
 	for _, d := range s.deployments {
-		deployment = d.id
 		if !r.past {
 			criticality = d.criticality
 			for _, e := range d.exposures {
-				count(s.advisories[e.Advisory], e)
+				// No acceptance is made from a day later than the highest.
+				add(e, e.of.doc.Severity, e.accepted >= r.day)
 			}
 			continue
 		}
@@ -182,9 +201,8 @@ func (s *State) Summary(asOf, known *int64) Summary {
 		then := d.history.before(r)
 		if then.installed != nil {
 			criticality = then.criticality
-			clear(running)
-			then.installed.addTo(running)
-			d.history.openOn(r, running, count)
+			acceptedOf = s.acceptances.byDeployment[d.id]
+			d.history.openOn(r, then.installed, byNumber, past)
 		}
 	}
 	return sum
