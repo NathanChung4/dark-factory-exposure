@@ -144,3 +144,17 @@ func TestTokens(t *testing.T) {
 	s.post(401, "/releases", "feed", release)
 	s.refused(409, "token_taken", "POST", "/tokens", "ops", "w", `{"team_id":"t1","token":"feed","day":3}`)
 }
+
+// Header bytes and percent-encoded paths need not be UTF-8, which the journal is.
+func TestRetriesOutsideUTF8SurviveRestart(t *testing.T) {
+	s := start(t)
+	first := s.expect(201, "POST", "/releases", "feed", "caf\xe9", release)
+	missing := s.expect(404, "POST", "/deployments/%ff/scans", "scan", "k\xff", `{}`)
+	s.restart()
+	if got := s.expect(201, "POST", "/releases", "feed", "caf\xe9", release); got != first {
+		t.Fatalf("repeat answered %s", got)
+	}
+	if got := s.expect(404, "POST", "/deployments/%ff/scans", "scan", "k\xff", `{}`); got != missing {
+		t.Fatalf("repeat answered %s", got)
+	}
+}

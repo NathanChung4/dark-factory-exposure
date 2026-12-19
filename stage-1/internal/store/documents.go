@@ -64,3 +64,38 @@ type Deployment struct {
 	Packages     []Package `json:"packages"`
 	LastScanDay  *int64    `json:"last_scan_day"`
 }
+
+// Upgrade moves one package of one deployment to a newer version.
+type Upgrade struct {
+	DeploymentID string `json:"deployment_id"`
+	Package      string `json:"package"`
+	Version      string `json:"version"`
+}
+
+// Plan is the upgrades of one day.
+type Plan struct {
+	Day      int64     `json:"day"`
+	Slots    int64     `json:"slots"`
+	Upgrades []Upgrade `json:"upgrades"`
+}
+
+// Exposure is an open exposure as callers see it.
+type Exposure struct {
+	DeploymentID string `json:"deployment_id"`
+	AdvisoryID   string `json:"advisory_id"`
+	Package      string `json:"package"`
+	Version      string `json:"version"`
+	OpenedDay    int64  `json:"opened_day"`
+	FixBy        int64  `json:"fix_by"`
+	Exploited    bool   `json:"exploited"`
+	Overdue      bool   `json:"overdue"`
+}
+
+// Summary describes the fleet as of the highest accepted day.
+type Summary struct {
+	Day           int64 `json:"day"`
+	OpenExposures int64 `json:"open_exposures"`
+	Overdue       int64 `json:"overdue"`
+	ExploitedOpen int64 `json:"exploited_open"`
+	Risk          int64 `json:"risk"`
+}

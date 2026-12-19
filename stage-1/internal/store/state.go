@@ -17,6 +17,7 @@ type State struct {
 	releases      map[string]map[version.Version]int64 // package to version to release day
 	advisories    map[string]*advisory
 	byPackage     map[string][]*advisory
+	plans         map[int64]Plan // by day
 }
 
 type deployment struct {
@@ -36,6 +37,7 @@ func newState(f Fleet) *State {
 		releases:    map[string]map[version.Version]int64{},
 		advisories:  map[string]*advisory{},
 		byPackage:   map[string][]*advisory{},
+		plans:       map[int64]Plan{},
 	}
 	for _, team := range f.Teams {
 		s.tokens.give(Caller{Role: Team, Team: team.TeamID}, team.Token)

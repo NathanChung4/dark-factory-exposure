@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"exposure/internal/api"
+	"exposure/internal/planner"
 	"exposure/internal/store"
 )
 
@@ -29,9 +30,13 @@ func run() error {
 	}
 	defer state.Close()
 
+	policy := planner.Plan
+	if os.Getenv("EXPOSURE_POLICY") == "starting" {
+		policy = planner.StartingPolicy
+	}
 	server := &http.Server{
 		Addr:              ":" + env("PORT", "8080"),
-		Handler:           api.New(state),
+		Handler:           api.New(state, policy),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 	}

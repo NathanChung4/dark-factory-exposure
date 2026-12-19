@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"exposure/internal/api"
+	"exposure/internal/planner"
 	"exposure/internal/store"
 )
 
@@ -46,7 +47,7 @@ func (s *service) open() {
 		s.t.Fatal(err)
 	}
 	s.store = state
-	s.http = httptest.NewServer(api.New(state))
+	s.http = httptest.NewServer(api.New(state, planner.Plan))
 	s.t.Cleanup(s.stop)
 }
 

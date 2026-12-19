@@ -13,6 +13,7 @@ type Change struct {
 	Exploited string     `json:"exploited,omitempty"` // advisory flagged on Day
 	Scan      *Scan      `json:"scan,omitempty"`
 	Amendment *Amendment `json:"amendment,omitempty"`
+	Plan      *Plan      `json:"plan,omitempty"` // as decided, never recomputed
 }
 
 // Scan reports everything a deployment runs.
@@ -64,6 +65,8 @@ func (s *State) apply(c Change) {
 		s.scan(*c.Scan)
 	case c.Amendment != nil:
 		s.amend(*c.Amendment)
+	case c.Plan != nil:
+		s.plans[c.Plan.Day] = *c.Plan
 	}
 }
 

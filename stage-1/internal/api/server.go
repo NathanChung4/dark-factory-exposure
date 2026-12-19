@@ -9,16 +9,21 @@ import (
 	"net/http"
 	"strings"
 
+	"exposure/internal/planner"
 	"exposure/internal/store"
 )
 
+// Policy decides the upgrades of a plan.
+type Policy func(planner.Input) []planner.Upgrade
+
 // Server answers the API from a store.
 type Server struct {
-	store *store.Store
+	store  *store.Store
+	policy Policy
 }
 
-// New returns a server over s.
-func New(s *store.Store) *Server { return &Server{store: s} }
+// New returns a server over s that plans with policy.
+func New(s *store.Store, policy Policy) *Server { return &Server{store: s, policy: policy} }
 
 // route is a method on a path. A segment "*" in the path matches one id.
 type route struct {
@@ -30,6 +35,8 @@ func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/health", s.health},
 		{"POST", "/_test/reset", s.reset},
+		{"GET", "/_test/export", s.export},
+		{"POST", "/_test/import", s.restore},
 		{"POST", "/tokens", s.post(s.tokens())},
 		{"POST", "/releases", s.post(s.releases())},
 		{"POST", "/advisories", s.post(s.advisories())},
@@ -38,6 +45,9 @@ func (s *Server) routes() []route {
 		{"GET", "/deployments/*", s.get(store.Team|store.Ops, readDeployment)},
 		{"POST", "/deployments/*/scans", s.post(s.scans())},
 		{"POST", "/deployments/*/changes", s.post(s.amendments())},
+		{"GET", "/exposures", s.get(store.Team|store.Ops, readExposures)},
+		{"GET", "/summary", s.get(store.Ops, readSummary)},
+		{"POST", "/plans", s.post(s.plans())},
 	}
 }
 

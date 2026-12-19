@@ -1,14 +1,44 @@
 package api
 
 import (
+	"errors"
 	"log"
 	"net/http"
 
 	"exposure/internal/store"
 )
 
-// maxFleet bounds a reset body, far above the largest fleet of §2.
-const maxFleet = 16 << 20
+const (
+	// maxFleet bounds a reset body, far above the largest fleet of §2.
+	maxFleet = 16 << 20
+	// maxDocument bounds an import, above the largest export of §2's volume.
+	maxDocument = 1 << 30
+)
+
+func (s *Server) export(w http.ResponseWriter, _ *http.Request, _ string) {
+	data, err := s.store.Export()
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	send(w, http.StatusOK, data)
+}
+
+func (s *Server) restore(w http.ResponseWriter, r *http.Request, _ string) {
+	data, refusal := readBody(w, r, maxDocument)
+	if refusal != nil {
+		writeError(w, refusal)
+		return
+	}
+	switch err := s.store.Import(data); {
+	case errors.Is(err, store.ErrDocument):
+		writeError(w, invalid("not a document this service exported"))
+	case err != nil:
+		fail(w, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
 
 func (s *Server) reset(w http.ResponseWriter, r *http.Request, _ string) {
 	data, refusal := readBody(w, r, maxFleet)

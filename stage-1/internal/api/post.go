@@ -36,7 +36,8 @@ func (s *Server) post(e endpoint) func(http.ResponseWriter, *http.Request, strin
 	return func(w http.ResponseWriter, r *http.Request, id string) {
 		body, unreadable := readBody(w, r, maxBody)
 		key, keyed := idempotencyKey(r.Header)
-		print := fingerprint(body)
+		sum := fingerprint(body)
+		path := r.URL.EscapedPath() // always ASCII
 
 		var status int
 		var response []byte
@@ -51,7 +52,7 @@ func (s *Server) post(e endpoint) func(http.ResponseWriter, *http.Request, strin
 			if keyed {
 				prior, used = tx.Reply(caller, key)
 			}
-			if used && prior.Path == r.URL.Path && prior.Body == print {
+			if used && prior.Path == path && prior.Body == sum {
 				status, response = prior.Status, []byte(prior.Response)
 				return
 			}
@@ -93,8 +94,8 @@ func (s *Server) post(e endpoint) func(http.ResponseWriter, *http.Request, strin
 				tx.Remember(store.Reply{
 					Caller:   caller.String(),
 					Key:      key,
-					Path:     r.URL.Path,
-					Body:     print,
+					Path:     path,
+					Body:     sum,
 					Status:   status,
 					Response: string(response),
 				})
@@ -120,11 +121,21 @@ func authorize(state *store.State, r *http.Request, allow store.Role) (store.Cal
 	return caller, nil
 }
 
+// idempotencyKey returns the request's key as text. Header bytes that are not
+// UTF-8 are read as Latin-1, so that the key is kept exactly in the journal.
 func idempotencyKey(header http.Header) (string, bool) {
 	values := header.Values("Idempotency-Key")
 	if len(values) != 1 {
 		return "", false
 	}
-	n := utf8.RuneCountInString(values[0])
-	return values[0], n >= 1 && n <= maxKey
+	key := values[0]
+	if !utf8.ValidString(key) {
+		wide := make([]rune, len(key))
+		for i := range len(key) {
+			wide[i] = rune(key[i])
+		}
+		key = string(wide)
+	}
+	n := utf8.RuneCountInString(key)
+	return key, n >= 1 && n <= maxKey
 }
