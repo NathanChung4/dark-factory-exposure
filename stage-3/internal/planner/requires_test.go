@@ -233,38 +233,46 @@ func tangle(r *rand.Rand) Input {
 	named := func(i int) version.Package {
 		return version.Package{Ecosystem: ecosystem, Name: fmt.Sprintf("p%d", i)}
 	}
-	release := func(n int) version.Version { return ver(string(ecosystem)+"/x", fmt.Sprintf("1.%d.0", n)) }
-	versions := 2 + r.IntN(3)
-	bounds := func() version.Range {
+	// Packages differ in how many releases they have and in their numbers, so
+	// that one package's releases cannot pass for another's.
+	release := func(p, n int) version.Version {
+		return ver(string(ecosystem)+"/x", fmt.Sprintf("1.%d.%d", n, p))
+	}
+	versions := make([]int, count)
+	for i := range versions {
+		versions[i] = 2 + r.IntN(3)
+	}
+	bounds := func(p int) version.Range {
 		var rng version.Range
-		low, high := r.IntN(versions), 1+r.IntN(versions)
+		low, high := r.IntN(versions[p]), 1+r.IntN(versions[p])
 		if r.IntN(3) > 0 {
-			v := release(low)
+			v := release(p, low)
 			rng.Introduced = &v
 		}
 		if r.IntN(3) > 0 {
-			v := release(max(high, low+1))
+			v := release(p, max(high, low+1))
 			rng.Fixed = &v
 		}
 		return rng
 	}
 	for i := range count {
-		for n := range versions {
-			rel := Release{Version: release(n), Yanked: r.IntN(12) == 0}
+		for n := range versions[i] {
+			rel := Release{Version: release(i, n), Yanked: r.IntN(12) == 0}
 			for q := range count {
 				if q != i && r.IntN(4) == 0 {
-					rel.Requires = append(rel.Requires, Requirement{named(q), bounds()})
+					rel.Requires = append(rel.Requires, Requirement{named(q), bounds(q)})
 				}
 			}
 			in.Releases[named(i)] = append(in.Releases[named(i)], rel)
 		}
 	}
 	for i := range 1 + r.IntN(4) {
-		a := Advisory{ID: fmt.Sprintf("A%d", i), Package: named(r.IntN(count)), Severity: 1 + r.Int64N(100), Likelihood: r.Int64N(1000)}
-		high := release(1 + r.IntN(versions))
+		p := r.IntN(count)
+		a := Advisory{ID: fmt.Sprintf("A%d", i), Package: named(p), Severity: 1 + r.Int64N(100), Likelihood: r.Int64N(1000)}
+		high := release(p, 1+r.IntN(versions[p]))
 		a.Ranges = []version.Range{{Fixed: &high}}
 		if r.IntN(4) == 0 {
-			low := release(r.IntN(versions))
+			low := release(p, r.IntN(versions[p]))
 			a.Ranges = []version.Range{{Introduced: &low, Fixed: &high}}
 		}
 		in.Advisories = append(in.Advisories, a)
@@ -277,7 +285,7 @@ func tangle(r *rand.Rand) Input {
 		}
 		for p := range count {
 			if r.IntN(8) > 0 {
-				d.Packages[named(p)] = release(r.IntN(versions) * r.IntN(2))
+				d.Packages[named(p)] = release(p, r.IntN(versions[p])*r.IntN(2))
 			}
 		}
 		in.Deployments = append(in.Deployments, d)

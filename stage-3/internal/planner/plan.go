@@ -61,6 +61,7 @@ type offer struct {
 type board struct {
 	day         int64
 	pendingDays int64
+	catalog     map[version.Package]*packageState
 	ledger      *ledger
 	units       []*unit // by deployment
 	offers      offerHeap
@@ -84,6 +85,7 @@ func newBoard(in *Input) *board {
 	b := &board{
 		day:         in.Day,
 		pendingDays: pendingDays(catalog),
+		catalog:     catalog,
 		ledger:      newLedger(in.Slots),
 		known:       map[string]*offer{},
 		byPick:      map[pick][]*offer{},
@@ -301,13 +303,11 @@ func (b *board) total(o *offer) {
 	}
 }
 
-// slot is what the pick takes; for a shared one any unit says the same.
+// slot is what the pick takes on the unit; a shared one takes the same on any.
+// The unit need not run the package: an offer of several picks reaches units
+// that can use only some of them.
 func (b *board) slot(u *unit, p pick) slot {
-	return slotOf(u.d.ID, p.pkg, b.release(u, p).Version)
-}
-
-func (b *board) release(u *unit, p pick) Release {
-	return u.a.shape.vars[u.a.shape.local[p.pkg]].state.releases[p.to]
+	return slotOf(u.d.ID, p.pkg, b.catalog[p.pkg].releases[p.to].Version)
 }
 
 // fill takes offers, best first, while any can be had. One that costs more than
