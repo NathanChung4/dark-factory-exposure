@@ -48,10 +48,14 @@ func (in *install) version(pkg version.Package) (version.Version, bool) {
 // packages returns the list as a map.
 func (in *install) packages() map[version.Package]version.Version {
 	packages := make(map[version.Package]version.Version, len(in.parts))
+	in.addTo(packages)
+	return packages
+}
+
+func (in *install) addTo(packages map[version.Package]version.Version) {
 	for _, c := range in.parts {
 		packages[c.pkg] = c.version
 	}
-	return packages
 }
 
 // installs holds every list scanned since the reset, in the order first seen,

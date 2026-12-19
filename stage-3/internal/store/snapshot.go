@@ -311,6 +311,11 @@ func (s *State) unpackHistory(block string) (history, error) {
 		}
 		h.scans[i] = scanDay{scan[0], s.installs.all[scan[1]]}
 	}
+	for i := range h.openings {
+		if h.openings[i].of = s.advisories[h.openings[i].Advisory]; h.openings[i].of == nil {
+			return history{}, ErrDocument
+		}
+	}
 	return h, nil
 }
 
@@ -373,7 +378,7 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 				restored.history.scanned(*d.LastScanDay, restored.installed)
 			}
 			for _, e := range d.Exposures {
-				restored.history.opened(e.Advisory, e.Opened)
+				restored.history.opened(s.advisories[e.Advisory], e.Opened)
 			}
 		}
 		s.deployments[restored.id] = restored

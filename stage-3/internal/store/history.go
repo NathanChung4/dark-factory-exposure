@@ -5,6 +5,8 @@ import (
 	"slices"
 	"sort"
 	"sync"
+
+	"exposure/internal/version"
 )
 
 // history is what a deployment has been, one entry per day that changed it.
@@ -34,6 +36,8 @@ type setting struct {
 type openings struct {
 	Advisory string  `json:"advisory_id"`
 	Days     []int64 `json:"days"`
+
+	of *advisory // the one Advisory names
 }
 
 func (h *history) scanned(day int64, list *install) {
@@ -55,12 +59,12 @@ func (h *history) changed(day, criticality int64, windows []int64) {
 	h.settings = append(h.settings, entry)
 }
 
-func (h *history) opened(advisoryID string, day int64) {
-	i, known := slices.BinarySearchFunc(h.openings, advisoryID, func(o openings, id string) int {
+func (h *history) opened(a *advisory, day int64) {
+	i, known := slices.BinarySearchFunc(h.openings, a.doc.ID, func(o openings, id string) int {
 		return cmp.Compare(o.Advisory, id)
 	})
 	if !known {
-		h.openings = slices.Insert(h.openings, i, openings{Advisory: advisoryID})
+		h.openings = slices.Insert(h.openings, i, openings{Advisory: a.doc.ID, of: a})
 	}
 	// An exposure that closed and opened again on one day is one opening.
 	if days := h.openings[i].Days; len(days) == 0 || days[len(days)-1] != day {
@@ -86,28 +90,45 @@ func (s *State) at(d *deployment, asOf *int64) standing {
 	if !s.isPast(asOf) {
 		return standing{d.criticality, d.windows, d.installed, d.lastScan, d.exposures}
 	}
-	day, h := *asOf, &d.history
+	then := d.history.before(*asOf)
+	if then.installed != nil {
+		d.history.openOn(*asOf, then.installed.packages(), func(_ *advisory, e exposure) {
+			then.exposures = append(then.exposures, e)
+		})
+	}
+	return then
+}
+
+// before returns how the deployment stood at the end of day, without its
+// exposures.
+func (h *history) before(day int64) standing {
 	var then standing
 	if i := sort.Search(len(h.settings), func(i int) bool { return h.settings[i].Day > day }); i > 0 {
 		then.criticality, then.windows = h.settings[i-1].Criticality, h.settings[i-1].Windows
 	}
-	i := sort.Search(len(h.scans), func(i int) bool { return h.scans[i].day > day })
-	if i == 0 {
-		return then
+	if i := sort.Search(len(h.scans), func(i int) bool { return h.scans[i].day > day }); i > 0 {
+		scan := h.scans[i-1]
+		then.installed, then.lastScan = scan.list, &scan.day
 	}
-	scan := h.scans[i-1]
-	then.installed, then.lastScan = scan.list, &scan.day
-	for _, o := range h.openings {
-		a := s.advisories[o.Advisory]
-		if a.doc.PublishedDay > day || !a.covers(then.installed.version(a.pkg)) {
+	return then
+}
+
+// openOn calls found, by advisory id, for each exposure that was open at the end
+// of day, when the deployment was running these versions.
+func (h *history) openOn(day int64, running map[version.Package]version.Version, found func(*advisory, exposure)) {
+	for i := range h.openings {
+		o := &h.openings[i]
+		if o.of.doc.PublishedDay > day {
+			continue
+		}
+		if v, runs := running[o.of.pkg]; !o.of.covers(v, runs) {
 			continue
 		}
 		// It was open then, since the latest day it had opened by then.
 		if n, _ := slices.BinarySearch(o.Days, day+1); n > 0 {
-			then.exposures = append(then.exposures, a.open(o.Days[n-1]))
+			found(o.of, o.of.open(o.Days[n-1]))
 		}
 	}
-	return then
 }
 
 // pastCache keeps the summaries of days gone by, which nothing can change.

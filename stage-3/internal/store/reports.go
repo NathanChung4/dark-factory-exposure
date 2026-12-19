@@ -1,6 +1,10 @@
 package store
 
-import "slices"
+import (
+	"slices"
+
+	"exposure/internal/version"
+)
 
 // Weight factors of the specification (§11).
 const (
@@ -107,21 +111,37 @@ func (s *State) Summary(asOf *int64) Summary {
 func (s *State) summarize(asOf *int64) Summary {
 	day := s.day(asOf)
 	sum := Summary{Day: day}
+	var criticality int64 // of the deployment being counted
+	count := func(a *advisory, e exposure) {
+		weight := criticality * a.doc.Severity
+		sum.OpenExposures++
+		if a.exploitedBy(day) {
+			sum.ExploitedOpen++
+			weight *= exploitedFactor
+		}
+		if day > e.FixBy {
+			sum.Overdue++
+			weight *= overdueFactor
+		}
+		sum.Risk += weight
+	}
+	past := s.isPast(asOf)
+	running := map[version.Package]version.Version{} // refilled for each past deployment
 	for _, d := range s.deployments {
-		then := s.at(d, asOf)
-		for _, e := range then.exposures {
-			a := s.advisories[e.Advisory]
-			weight := then.criticality * a.doc.Severity
-			sum.OpenExposures++
-			if a.exploitedBy(day) {
-				sum.ExploitedOpen++
-				weight *= exploitedFactor
+		if !past {
+			criticality = d.criticality
+			for _, e := range d.exposures {
+				count(s.advisories[e.Advisory], e)
 			}
-			if day > e.FixBy {
-				sum.Overdue++
-				weight *= overdueFactor
-			}
-			sum.Risk += weight
+			continue
+		}
+		// Counted as they are found, since no list of them is wanted.
+		then := d.history.before(day)
+		if then.installed != nil {
+			criticality = then.criticality
+			clear(running)
+			then.installed.addTo(running)
+			d.history.openOn(day, running, count)
 		}
 	}
 	return sum

@@ -79,7 +79,7 @@ func (s *State) publish(doc Advisory) {
 		if a.covers(v, runs) {
 			i, _ := findExposure(d.exposures, doc.ID)
 			d.exposures = slices.Insert(d.exposures, i, a.open(s.Day))
-			d.history.opened(doc.ID, s.Day)
+			d.history.opened(a, s.Day)
 		}
 	}
 }
@@ -104,7 +104,7 @@ func (s *State) scan(scan Scan) {
 				next = append(next, d.exposures[i])
 			} else {
 				next = append(next, a.open(day))
-				d.history.opened(a.doc.ID, day)
+				d.history.opened(a, day)
 			}
 		}
 	}
