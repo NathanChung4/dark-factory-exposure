@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"compress/flate"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -91,4 +93,31 @@ func unpack(block string) ([][]byte, error) {
 		return nil, err
 	}
 	return bytes.Split(bytes.TrimSuffix(data, newline), newline), nil
+}
+
+// eachBlock unpacks the blocks, has decode take each apart and hands what it
+// made to use, in the order of the blocks. Blocks do not depend on each other, so
+// a few at a time are decoded on all processors.
+func eachBlock[T any](blocks []string, decode func(values [][]byte) (T, error), use func(block string, decoded T)) error {
+	for batch := range slices.Chunk(blocks, 4*runtime.GOMAXPROCS(0)) {
+		decoded, errs := make([]T, len(batch)), make([]error, len(batch))
+		var wg sync.WaitGroup
+		for i, block := range batch {
+			wg.Go(func() {
+				values, err := unpack(block)
+				if err == nil {
+					decoded[i], err = decode(values)
+				}
+				errs[i] = err
+			})
+		}
+		wg.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return err
+		}
+		for i, block := range batch {
+			use(block, decoded[i])
+		}
+	}
+	return nil
 }

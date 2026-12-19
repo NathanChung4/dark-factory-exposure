@@ -110,21 +110,31 @@ func (t *installs) add(data []byte, entries []installed) *install {
 	return in
 }
 
-// load adds the lists of one block of an export.
-func (t *installs) load(block string) error {
-	values, err := unpack(block)
-	if err != nil {
-		return err
-	}
-	for _, data := range values {
-		var entries []installed
-		if err := json.Unmarshal(data, &entries); err != nil {
-			return err
+// listRead is one package list of an export, as written and as read.
+type listRead struct {
+	data    []byte
+	entries []installed
+}
+
+// load adds the lists of an export's blocks.
+func (t *installs) load(blocks []string) error {
+	return eachBlock(blocks, readLists, func(block string, lists []listRead) {
+		for _, list := range lists {
+			t.add(list.data, list.entries)
 		}
-		t.add(data, entries)
+		t.log.blocks = append(t.log.blocks, block)
+	})
+}
+
+func readLists(encoded [][]byte) ([]listRead, error) {
+	lists := make([]listRead, len(encoded))
+	for i, data := range encoded {
+		lists[i].data = data
+		if err := json.Unmarshal(data, &lists[i].entries); err != nil {
+			return nil, err
+		}
 	}
-	t.log.blocks = append(t.log.blocks, block)
-	return nil
+	return lists, nil
 }
 
 // via names the top-level packages that reach a package of the install by

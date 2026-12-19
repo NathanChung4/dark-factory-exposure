@@ -69,22 +69,28 @@ func (r *replies) keep(key replyKey, data []byte) {
 	r.index(key, r.append(data))
 }
 
-// loadBlock adds a whole block of an export. It must come before any reply that
-// is added on its own.
-func (r *replies) loadBlock(block string) error {
-	encoded, err := unpack(block)
-	if err != nil {
-		return err
-	}
+// loadBlocks adds the blocks of an export. It must come before any reply that is
+// added on its own.
+func (r *replies) loadBlocks(blocks []string) error {
+	return eachBlock(blocks, replyKeys, func(block string, keys []replyKey) {
+		for i, key := range keys {
+			r.index(key, place{len(r.blocks), i})
+		}
+		r.blocks = append(r.blocks, block)
+	})
+}
+
+// replyKeys reads whose each of the replies is.
+func replyKeys(encoded [][]byte) ([]replyKey, error) {
+	keys := make([]replyKey, len(encoded))
 	for i, data := range encoded {
 		var reply Reply
 		if err := json.Unmarshal(data, &reply); err != nil {
-			return err
+			return nil, err
 		}
-		r.index(replyKey{reply.Caller, reply.Key}, place{len(r.blocks), i})
+		keys[i] = replyKey{reply.Caller, reply.Key}
 	}
-	r.blocks = append(r.blocks, block)
-	return nil
+	return keys, nil
 }
 
 func (r *replies) index(key replyKey, at place) {

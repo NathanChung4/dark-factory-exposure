@@ -252,6 +252,46 @@ func TestRetriesFromManyBlocksOfReplies(t *testing.T) {
 	check("restarted", s)
 }
 
+// The package lists a past is read from are kept in blocks too: each day must
+// find its own list again after an import.
+func TestPastListsFromManyBlocks(t *testing.T) {
+	s := exposed(t)
+	const packages, days = 10, 600 // some 8 blocks of lists
+	name := func(i int) string { return strings.Repeat("p", 63) + fmt.Sprint(i) }
+	for i := range packages {
+		for _, version := range []string{"1.0.0", "2.0.0"} {
+			s.post(201, "/releases", "feed", fmt.Sprintf(`{"package":%q,"version":%q,"day":6}`, name(i), version))
+		}
+	}
+	for day := range days {
+		var list []string
+		for i := range packages {
+			// The day, in binary, picks the versions, so that no two days agree.
+			list = append(list, fmt.Sprintf(`{"package":%q,"version":"%d.0.0"}`, name(i), 1+day>>i&1))
+		}
+		s.post(200, "/deployments/d1/scans", "scan", fmt.Sprintf(`{"day":%d,"packages":[%s]}`, 7+day, strings.Join(list, ",")))
+	}
+	on := func(s *service, day int) string {
+		return s.get(200, fmt.Sprintf("/deployments/d1?as_of=%d", day), "ops")
+	}
+	answers := make([]string, days)
+	for day := range answers {
+		answers[day] = on(s, 7+day)
+	}
+
+	exported := s.get(200, "/_test/export", "")
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", exported)
+	for day, want := range answers {
+		if got := on(other, 7+day); got != want {
+			t.Fatalf("day %d after an import: got %s, want %s", 7+day, got, want)
+		}
+	}
+	if again := other.get(200, "/_test/export", ""); again != exported {
+		t.Fatal("an imported service exports something else")
+	}
+}
+
 // An edit that a decoder would overlook still makes a document one this service
 // did not produce.
 func TestImportRefusesEditsADecoderOverlooks(t *testing.T) {

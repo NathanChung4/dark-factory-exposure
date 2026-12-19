@@ -197,10 +197,8 @@ func blockReplies(format string, state []byte, encoded []json.RawMessage, sum st
 		return replies{}, nil, ErrDocument
 	}
 	var kept replies
-	for _, block := range blocks {
-		if err := kept.loadBlock(block); err != nil {
-			return replies{}, nil, err
-		}
+	if err := kept.loadBlocks(blocks); err != nil {
+		return replies{}, nil, err
 	}
 	return kept, quoted(blocks), nil
 }
@@ -347,10 +345,8 @@ func (shot snapshot) restore(withPast bool) (*State, error) {
 	for _, a := range shot.Advisories {
 		s.publish(a)
 	}
-	for _, block := range shot.Lists {
-		if err := s.installs.load(block); err != nil {
-			return nil, err
-		}
+	if err := s.installs.load(shot.Lists); err != nil {
+		return nil, err
 	}
 	for _, d := range shot.Deployments {
 		restored := &deployment{
