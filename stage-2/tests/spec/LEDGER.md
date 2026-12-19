@@ -255,7 +255,7 @@ Chromium. The run ends with its slowest request.
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D21 for stage 2.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -278,9 +278,9 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D21 for stage 2.
 - D19. After a stage 1 import new answers carry `"ecosystem": "plain"`; a retry of a request completed before the export returns the stage 1 bytes. Checks: `test_everything_is_there_in_plain`, `test_answers_from_before_are_repeated_byte_for_byte`.
 - D20. `dashboard-error` is only for a token that is not the ops token, also one that stops being it before a refresh; a network failure shows its own message elsewhere. The figures always cover the whole fleet. Checks: `test_a_token_replaced_before_a_refresh`, `test_a_lost_connection_is_not_a_wrong_token`, `test_the_ecosystem_select`.
 - D21. "A document the service did not produce" includes its own export with a member removed, set to null, spelled in other letters, given twice or added, at any depth, whether or not the decoded state would be the same. This holds for the stage 2 document and for a stage 1 document imported here. `stage-1/` accepts some of these edits and keeps that gap, because its folder is frozen. Checks: `test_s27_altered.py`, which generates the edits from the documents.
+- D22. A JSON client may write the `24` of an export as `24.0`. §13 does not settle whether that is still the document the service produced, so an import may accept or refuse it. Not checked.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
 
-- §13 and numbers: a JSON client may write the `24` of an export as `24.0` or `2.4e1`. Whether that is still the document the service produced is open. Not checked.
 - §9 does not say what an unknown or repeated query parameter does. Not checked.
