@@ -464,10 +464,9 @@ func linked(ecosystem version.Ecosystem, packages, width, below, above int) Inpu
 	return in
 }
 
-// The specification allows a request a second. A plan takes about 300 ms or less
-// where releases require a few others, and under a second where they require ten.
-// The limit leaves room for a loaded machine, and still catches a search that
-// has gone back to taking seconds.
+// The specification allows a request a second, and so does this. A plan takes
+// about 300 ms or less where releases require a few others, and well under a
+// second where they require ten.
 func TestFullVolumeWithRequirementsIsFast(t *testing.T) {
 	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
 	timed := func(fleet string, in Input) {
@@ -476,7 +475,7 @@ func TestFullVolumeWithRequirementsIsFast(t *testing.T) {
 			got := policy(in)
 			took := time.Since(started)
 			t.Logf("%s, %s, %d exposures: %d upgrades in %v", name, fleet, len(in.Exposures), len(got), took)
-			if took > 1500*time.Millisecond && !raceDetector {
+			if took > time.Second && !raceDetector {
 				t.Errorf("%s, %s: took %v", name, fleet, took)
 			}
 		}
