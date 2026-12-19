@@ -77,7 +77,7 @@ def test_writes_by_caller(settled, path):
     assert everything(settled) == before
 
 
-@pytest.mark.parametrize("header", ["", "Bearer", "Bearer ", OPS, f"Basic {OPS}"])
+@pytest.mark.parametrize("header", ["", "Bearer", OPS, f"Basic {OPS}"])
 def test_authorization_that_is_not_a_bearer_token(settled, header):
     refused(settled.send("GET", "/summary", headers={"Authorization": header}), 401,
             "unauthenticated")

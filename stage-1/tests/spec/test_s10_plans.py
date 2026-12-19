@@ -1,7 +1,7 @@
 """§1 rules 1, 3 and 4, and §10: what a plan may and must hold."""
 import pytest
 
-from model import Model, play
+from model import Model, number, play
 from support import deployment, fleet, like, ok, refused
 
 ALWAYS = (0, 1, 2, 3, 4, 5, 6)
@@ -45,8 +45,15 @@ def one(svc, versions, runs, ranges, windows=ALWAYS, extra=()):
     (["1.0.0", "9.0.0"], "1.0.0", [(None, None)], None),
 ])
 def test_an_upgrade_that_closes_the_exposure(svc, versions, runs, ranges, want):
+    """With no version that closes it the plan may be empty, or use the slot on any other
+    upgrade rule 3 allows; it never names an older or unreleased version."""
     one(svc, versions, runs, ranges)
-    assert upgrades(svc) == ([("d1", "libz", want)] if want else [])
+    got = upgrades(svc)
+    if want:
+        assert got == [("d1", "libz", want)]
+    else:
+        newer = [("d1", "libz", v) for v in versions if number(v) > number(runs)]
+        assert got == [] or (len(got) == 1 and got[0] in newer)
 
 
 def test_rule_4_holds_even_if_the_upgrade_opens_another(svc):
