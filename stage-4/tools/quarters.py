@@ -1,18 +1,23 @@
-"""Play stage 3 quarters and report each one's loss against the starting policy's.
+"""Play stage 4 quarters and report each one's loss against the starting policy's.
 
 Run with the kickoff package's Python, from the stage folder:
 
-    python tools/quarters.py --kickoff <kickoff package> --seeds 100-109 \
-        [--profile shared] [--largest] [--slots 1000] [--url URL]
+    python tools/quarters.py --kickoff <kickoff package> --seeds 100-103 \
+        [--profile standard,interrupted] [--largest] [--jobs 4] [--url URL]
 
 The starting policy's loss is always worked out offline, by the planner bridge
 (tools/planbridge). With --url the planner's loss is measured on the service at
 that address, and audited; without it, offline through the same bridge. Offline
 play keeps the simulator's checks of every plan but not of what a service
-reports. --slots gives every day that many, to see how much of the loss more
-slots could remove.
+reports.
+
+Two options, offline only, show how much of the loss something could remove.
+--slots gives every day that many. --knows tells the planner what a service
+cannot know: with "upgrades", what each deployment truly runs; with "teams",
+also which teams will carry nothing out today. Such plans are not checked.
 """
 import argparse
+import concurrent.futures
 import json
 import pathlib
 import subprocess
@@ -21,6 +26,7 @@ import tempfile
 import time
 
 STAGE_DIR = pathlib.Path(__file__).resolve().parents[1]
+ATTEMPT_DAYS = 28   # how long the service remembers the upgrades of a plan
 
 
 def build_bridge(target: pathlib.Path) -> pathlib.Path:
@@ -33,10 +39,11 @@ def build_bridge(target: pathlib.Path) -> pathlib.Path:
 class Offline:
     """Stands in for a service: accepts what the world sends and plans through the bridge."""
 
-    def __init__(self, sim, bridge: pathlib.Path, policy: str):
-        self.sim, self.policy = sim, policy
+    def __init__(self, bridge: pathlib.Path, policy: str, knows: str | None):
+        self.policy, self.knows = policy, knows
         self.world = None
         self.releases: dict[str, list] = {}
+        self.attempts: list[dict] = []
         self.slowest = 0.0
         self.process = subprocess.Popen([str(bridge)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True)
@@ -65,25 +72,52 @@ class Offline:
             for release in self.releases[key]:
                 if self.world.same(key, release["version"], body["version"]):
                     release["yanked"] = True
-        return (201 if path in ("/releases", "/advisories", "/freezes") else 200), {}
+        created = ("/releases", "/advisories", "/freezes", "/acceptances")
+        return (201 if path in created else 200), {}
+
+    def exposures(self) -> list[dict]:
+        """The open exposures: as the world has told them, or with `knows`, as they are."""
+        world = self.world
+        if self.knows:
+            found = []
+            for deployment_id, running in world.truth.items():
+                held = world.live.get(deployment_id, {"held": {}})["held"]
+                for advisory_id, (key, _) in world.holding(deployment_id, running).items():
+                    opened = held.get(advisory_id, {"opened_day": world.day})["opened_day"]
+                    found.append((deployment_id, advisory_id, key, opened))
+        else:
+            found = [(deployment_id, advisory_id, record["key"], record["opened_day"])
+                     for deployment_id, live in world.live.items()
+                     for advisory_id, record in live["held"].items()]
+        return [{"deployment_id": deployment_id, "advisory_id": advisory_id, "package": key,
+                 "opened_day": opened, "fix_by": world.due(advisory_id, opened, world.day),
+                 "accepted_until": world.until(deployment_id, advisory_id, world.day)}
+                for deployment_id, advisory_id, key, opened in sorted(found)]
+
+    def deployments(self) -> list[dict]:
+        """The deployments the planner is given."""
+        world = self.world
+        runs = world.truth if self.knows else world.reported
+        away = world.quarter["days"][world.day].get("unavailable_teams", ()) \
+            if self.knows == "teams" else ()
+        return [{**row, "packages": runs[deployment_id] or {},
+                 "last_scan_day": world.scanned[deployment_id],
+                 "freezes": world.frozen.get(deployment_id, [])}
+                for deployment_id, row in world.deployments.items() if row["team_id"] not in away]
 
     def plan(self, day: int, slots: int) -> list:
-        """Ask the bridge for the day's plan, from what the world has told."""
+        """Ask the bridge for the day's plan."""
         world = self.world
-        exposures = []
-        for deployment_id, advisory_id, held in world.pairs():
-            severity = world.advisories[advisory_id]["severity"]
-            exposures.append({"deployment_id": deployment_id, "advisory_id": advisory_id,
-                              "package": held["package"], "opened_day": held["opened_day"],
-                              "fix_by": self.sim.fix_by(held["opened_day"], severity)})
+        deployments = self.deployments()
+        listed = {d["deployment_id"] for d in deployments}
         request = {
             "policy": self.policy, "day": day, "slots": slots, "releases": self.releases,
-            "exposures": exposures,
+            "deployments": deployments,
+            "exposures": [e for e in self.exposures() if e["deployment_id"] in listed],
             "advisories": [{**a, "package": world.key_of(a), "published_day": a["day"]}
-                           for a in world.advisories.values()],
-            "deployments": [{**row, "packages": world.reported[deployment_id] or {},
-                             "freezes": world.frozen.get(deployment_id, [])}
-                            for deployment_id, row in world.deployments.items()],
+                           for advisory_id, a in world.advisories.items()
+                           if advisory_id not in world.gone],
+            "attempts": [a for a in self.attempts if a["day"] >= day - ATTEMPT_DAYS],
         }
         started = time.monotonic()
         self.process.stdin.write(json.dumps(request) + "\n")
@@ -92,20 +126,36 @@ class Offline:
         if not line:
             raise RuntimeError("the planner bridge stopped")
         self.slowest = max(self.slowest, time.monotonic() - started)
-        return json.loads(line)
+        upgrades = json.loads(line)
+        self.attempts += [{"day": day, "deployment_id": u["deployment_id"],
+                           "package": world.key_of(u), "version": u["version"]} for u in upgrades]
+        return upgrades
 
 
-def offline_loss(sim, bridge: pathlib.Path, quarter: dict, policy: str):
+def offline_loss(sim, bridge: pathlib.Path, quarter: dict, policy: str, knows: str | None = None):
     """The loss of `policy` on the quarter, and the slowest plan in seconds."""
-    service = Offline(sim, bridge, policy)
+    service = Offline(bridge, policy, knows)
 
-    class Unchecked(sim.World):
+    class Unlisted(sim.World):
         """A world that does not list exposures: there is no service to list them."""
 
         def compare(self) -> None:
             pass
 
-    service.world = Unchecked(quarter, service)
+    class Unchecked(Unlisted):
+        """A world whose planner sees what truly runs, so that its plans do not fit what
+        the service was told and cannot be checked against it."""
+
+        def allowed(self, upgrade, done: set) -> None:
+            done.add((upgrade["deployment_id"], self.key_of(upgrade)))
+
+        def conflict(self, upgrades: list) -> str | None:
+            return None
+
+        def closing(self, *_args) -> list | None:
+            return None
+
+    service.world = (Unchecked if knows else Unlisted)(quarter, service)
     try:
         return service.world.play().loss, service.slowest
     finally:
@@ -133,46 +183,71 @@ def seed_list(text: str) -> list[int]:
     return seeds
 
 
-def quarter_of(sim, args, seed: int) -> dict:
-    """The seed's quarter as asked for. Playing one changes it, so each play takes its own."""
-    size = sim.largest(args.profile) if args.largest else {}
-    quarter = sim.make_quarter(seed, profile=args.profile, **size)
-    if args.slots is not None:
-        for day in quarter["days"]:
-            day["slots"] = args.slots
-    return quarter
+def simulator(kickoff: pathlib.Path):
+    """The kickoff package's stage 4 world and its score of a quarter."""
+    sys.path.append(str(kickoff / "challenges" / "exposure" / "test"))
+    import held  # pylint: disable=import-outside-toplevel,import-error
+    import world_4  # pylint: disable=import-outside-toplevel,import-error
+    return world_4, held.quarter_score
+
+
+def play(args, bridge: pathlib.Path, profile: str, seed: int):
+    """One row of the table: the quarter's loss, starting loss, score and slowest answer."""
+    sim, quarter_score = simulator(args.kickoff)
+
+    def quarter() -> dict:
+        """The quarter as asked for. Playing one changes it, so each play takes its own."""
+        size = sim.largest(profile) if args.largest else {}
+        made = sim.make_quarter(seed, profile=profile, **size)
+        if args.slots is not None:
+            for day in made["days"]:
+                day["slots"] = args.slots
+        return made
+
+    start_loss, _ = offline_loss(sim, bridge, quarter(), "starting")
+    if args.url:
+        loss, slowest = service_loss(sim, args.url, quarter())
+    else:
+        loss, slowest = offline_loss(sim, bridge, quarter(), "plan", args.knows)
+    return loss, start_loss, quarter_score(loss, start_loss), slowest
 
 
 def main() -> None:
     """Play the quarters and print the table."""
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--kickoff", required=True, type=pathlib.Path)
-    parser.add_argument("--seeds", type=seed_list, default=seed_list("100-109"))
-    parser.add_argument("--profile", default="standard", help="the simulator's kind of quarter")
+    parser.add_argument("--seeds", type=seed_list, default=seed_list("100-103"))
+    parser.add_argument("--profile", default="standard,shared,staggered,interrupted",
+                        help="the simulator's kinds of quarter")
     parser.add_argument("--largest", action="store_true", help="quarters at the full data volume")
     parser.add_argument("--slots", type=int, help="slots every day, instead of the quarter's")
+    parser.add_argument("--knows", choices=("upgrades", "teams"),
+                        help="what the planner is told that a service cannot know")
+    parser.add_argument("--jobs", type=int, default=1, help="quarters played at once")
     parser.add_argument("--url", help="a running service to measure instead of the offline planner")
     args = parser.parse_args()
+    if args.url and (args.knows or args.jobs != 1):
+        parser.error("--url plays one quarter at a time, and as the service knows it")
 
-    sys.path.append(str(args.kickoff / "challenges" / "exposure" / "test"))
-    import held  # pylint: disable=import-outside-toplevel,import-error
-    import world_3 as sim  # pylint: disable=import-outside-toplevel,import-error
-
-    scores = []
-    with tempfile.TemporaryDirectory() as scratch:
+    means, scores = [], []
+    with tempfile.TemporaryDirectory() as scratch, \
+            concurrent.futures.ProcessPoolExecutor(args.jobs) as pool:
         bridge = build_bridge(pathlib.Path(scratch) / "planbridge")
-        print(f"{'seed':>6} {'loss':>12} {'starting':>12} {'score':>6} {'slowest s':>9}")
-        for seed in args.seeds:
-            start_loss, _ = offline_loss(sim, bridge, quarter_of(sim, args, seed), "starting")
-            if args.url:
-                loss, slowest = service_loss(sim, args.url, quarter_of(sim, args, seed))
-            else:
-                loss, slowest = offline_loss(sim, bridge, quarter_of(sim, args, seed), "plan")
-            scores.append(held.quarter_score(loss, start_loss))
-            print(f"{seed:>6} {loss:>12} {start_loss:>12} {scores[-1]:>6} {slowest:>9.3f}",
-                  flush=True)
-    print(f"{args.profile}{' largest' if args.largest else ''}: mean score over "
-          f"{len(scores)} quarters: {sum(scores) / len(scores):.1f}")
+        print(f"{'profile':>11} {'seed':>6} {'loss':>12} {'starting':>12} {'score':>6} "
+              f"{'slowest s':>9}")
+        profiles = args.profile.split(",")
+        running = {(profile, seed): pool.submit(play, args, bridge, profile, seed)
+                   for profile in profiles for seed in args.seeds}
+        for (profile, seed), done in running.items():
+            loss, start_loss, score, slowest = done.result()
+            scores.append(score)
+            print(f"{profile:>11} {seed:>6} {loss:>12} {start_loss:>12} {score:>6} "
+                  f"{slowest:>9.3f}", flush=True)
+        for number, profile in enumerate(profiles):
+            of_profile = scores[number * len(args.seeds):][:len(args.seeds)]
+            means.append(f"{profile} {sum(of_profile) / len(of_profile):.1f}")
+    print(f"mean score{', largest' if args.largest else ''}: {', '.join(means)}; "
+          f"all {len(scores)} quarters {sum(scores) / len(scores):.1f}")
 
 
 if __name__ == "__main__":

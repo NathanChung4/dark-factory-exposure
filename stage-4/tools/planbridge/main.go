@@ -21,6 +21,8 @@ type request struct {
 	Slots       int64  `json:"slots"`
 	Deployments []struct {
 		ID          string            `json:"deployment_id"`
+		Team        string            `json:"team_id"`
+		LastScan    *int64            `json:"last_scan_day"`
 		Criticality int64             `json:"criticality"`
 		Windows     []int64           `json:"windows"`
 		Freezes     [][2]int64        `json:"freezes"`
@@ -50,7 +52,16 @@ type request struct {
 		Package      string `json:"package"`
 		OpenedDay    int64  `json:"opened_day"`
 		FixBy        int64  `json:"fix_by"`
+		// AcceptedUntil is set when an acceptance covers the plan's day.
+		AcceptedUntil *int64 `json:"accepted_until"`
 	} `json:"exposures"`
+	// Attempts are the upgrades of the plans of the last 28 days.
+	Attempts []struct {
+		Day          int64  `json:"day"`
+		DeploymentID string `json:"deployment_id"`
+		Package      string `json:"package"`
+		Version      string `json:"version"`
+	} `json:"attempts"`
 }
 
 // span is a range of versions as the specification writes it.
@@ -105,7 +116,8 @@ func input(req *request) planner.Input {
 			freezes = append(freezes, planner.Freeze{From: f[0], Until: f[1]})
 		}
 		in.Deployments = append(in.Deployments, planner.Deployment{
-			ID: d.ID, Criticality: d.Criticality, Windows: d.Windows, Freezes: freezes, Packages: packages,
+			ID: d.ID, Team: d.Team, LastScan: d.LastScan,
+			Criticality: d.Criticality, Windows: d.Windows, Freezes: freezes, Packages: packages,
 		})
 	}
 	for key, releases := range req.Releases {
@@ -133,7 +145,13 @@ func input(req *request) planner.Input {
 	for _, e := range req.Exposures {
 		in.Exposures = append(in.Exposures, planner.Exposure{
 			DeploymentID: e.DeploymentID, AdvisoryID: e.AdvisoryID, Package: pkg(e.Package),
-			OpenedDay: e.OpenedDay, FixBy: e.FixBy,
+			OpenedDay: e.OpenedDay, FixBy: e.FixBy, AcceptedUntil: e.AcceptedUntil,
+		})
+	}
+	for _, a := range req.Attempts {
+		p := pkg(a.Package)
+		in.Attempts = append(in.Attempts, planner.Attempt{
+			Day: a.Day, DeploymentID: a.DeploymentID, Package: p, Version: parse(p, a.Version),
 		})
 	}
 	return in
