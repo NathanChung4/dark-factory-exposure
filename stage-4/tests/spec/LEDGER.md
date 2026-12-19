@@ -384,7 +384,7 @@ Chromium. The run ends with its slowest request.
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D38 for stage 3, D39 to D49
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D38 for stage 3, D39 to D50
 for stage 4.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
@@ -436,6 +436,7 @@ for stage 4.
 - D47. `open_exposures` and `exploited_open` count accepted exposures too. `overdue` does not, and they add 0 to `risk`. Check: `test_the_summary_counts`.
 - D48. Every advisory record has `amended_day` and `withdrawn_day`, also in the answer to its publication. Answers completed before an import stay byte for byte as they were. Checks: `test_every_record_carries_both_days`, `test_answers_from_before_are_repeated_byte_for_byte`.
 - D49. The bars of D35 to D38 for speed and for sets stay, and the same gaps stay known. A plan may use earlier plans and what the scans said since; the same history gives the same plan, also after an export, an import and a restart. Checks: `test_s34_tangled.py`, `test_the_memory_of_plans_survives`.
+- D50. A number written another way (`1.0` against `1e0`) counts as a different body, which narrows D2. At least one of the two spellings is always invalid (D3), so no accepted request is affected. Not checked in either direction, as decided.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings
