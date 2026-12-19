@@ -7,7 +7,7 @@ Rows 11 and 181 are rule 4 as it was: row 245 replaces them, and their checks fo
 
 Run everything against a container built from a commit: `stage-3/tests/spec/run.sh [commit]`.
 The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out and
-takes about three minutes. The quarters print their scores after the run, the export and import of
+takes about six minutes. The quarters print their scores after the run, the export and import of
 54,000 scans their times.
 Or against a service that is already up, with `CONTAINER` naming the container the restart
 checks may kill:
@@ -45,7 +45,7 @@ Chromium. The run ends with its slowest request.
 | 17 | 2 | CPU 2 vCPU; Memory 3 GiB | run.sh (container limits)<br>`test_s02_limits::test_full_volume` |
 | 18 | 2 | Start to first healthy response: 60 s | `test_s02_limits::test_restart_at_full_volume`<br>`test_s13_state::test_a_kill_loses_nothing` |
 | 19 | 2 | Concurrent requests: up to 50 in flight | `test_s02_limits::test_fifty_in_flight_at_full_volume`<br>`test_s12_retries::test_fifty_copies_at_once` |
-| 20 | 2 | Data volume: up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days | `test_s02_limits::test_full_volume`<br>`test_s02_limits::test_the_past_at_full_volume`<br>`test_s02_limits::test_plans_at_full_volume` |
+| 20 | 2 | Data volume: up to 20 teams, 300 deployments, 100 packages, 3,000 releases, 600 advisories, 30 packages per deployment and 180 days | `test_s02_limits::test_full_volume`<br>`test_s02_limits::test_the_past_at_full_volume`<br>`test_s02_limits::test_plans_at_full_volume`<br>`test_s34_tangled::test_plans_with_many_requirements` |
 | 21 | 2 | Per-request timeout: 1 s | support.Service.send (every request of every check)<br>`test_s02_limits::test_fifty_in_flight_at_full_volume`<br>`test_s02_limits::test_export_and_import_at_full_volume` |
 | 22 | 2 | 10 s for `POST /_test/reset` and `POST /_test/import` | support.Service.send<br>`test_s02_limits::test_export_and_import_at_full_volume` |
 | 23 | 2 | Disk: kept across a restart of the container | `test_s13_state::test_a_kill_loses_nothing` |
@@ -284,7 +284,7 @@ Chromium. The run ends with its slowest request.
 | 251 | The past | an integer from 0 to the highest accepted `day` | `test_s33_as_of::test_from_0_to_the_highest_accepted_day`<br>`test_s33_as_of::test_refused_and_repeated_requests_leave_the_past_alone`<br>`test_s33_as_of::test_days_far_apart` |
 | 252 | The past | Anything else is `422 validation_failed` | `test_s33_as_of::test_from_0_to_the_highest_accepted_day` |
 | 253 | The past | checked after `limit` and `after` | `test_s33_as_of::test_the_other_checks_come_first` (the answer is the same 422, so only the order against the other checks shows) |
-| 254 | The past | the response shows the fleet as it stood at the end of that day, after every request whose `day` was at most `as_of` | `test_s33_as_of::test_every_day_is_shown_as_it_was_shown_then`<br>`test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_as_of_the_highest_day_is_now` |
+| 254 | The past | the response shows the fleet as it stood at the end of that day, after every request whose `day` was at most `as_of` | `test_s33_as_of::test_every_day_is_shown_as_it_was_shown_then`<br>`test_s33_as_of::test_days_without_requests`<br>`test_s33_as_of::test_as_of_the_highest_day_is_now`<br>`test_s33_as_of::test_every_export_has_the_whole_past` |
 | 255 | The past | and nothing later | `test_s33_as_of::test_what_came_later_does_not_show`<br>`test_s33_as_of::test_pages_of_the_past_stand_still` |
 | 256 | The past | The exposures are those open at the end of that day | `test_s33_as_of::test_closed_and_opened_again_on_one_day`<br>`test_s33_as_of::test_days_without_requests` |
 | 257 | The past | with the `version` and `via` they had then | `test_s33_as_of::test_the_version_and_via_of_that_day` |

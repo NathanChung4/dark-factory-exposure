@@ -343,8 +343,8 @@ class Model:
         fewest = min(map(len, found), default=0)
         return [moves for moves in found if len(moves) == fewest]
 
-    def check_plan(self, plan, day, slots):
-        """Assert that the plan keeps rules 3 and 4."""
+    def check_plan(self, plan, day, slots, sets=True):
+        """Assert that the plan keeps rules 3 and 4, or rule 3 alone without `sets`."""
         assert (plan["day"], plan["slots"]) == (day, slots)
         taken, upgrades = set(), []
         for up in plan["upgrades"]:
@@ -365,7 +365,7 @@ class Model:
         for d in sorted({d for d, _, _ in upgrades}):
             problems = self.broken(d, {p: v for e, p, v in upgrades if e == d})
             assert not problems, f"day {day}: {d} is left with requirements broken: {problems}"
-        if used < slots:
+        if sets and used < slots:
             for d, a in sorted(self.open):
                 if (d, self.advisories[a]["package"]) not in taken and self.workable(d, day):
                     missed = self.sets(d, a, upgrades, slots)

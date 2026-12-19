@@ -168,9 +168,16 @@ def test_as_of_the_highest_day_is_now(svc, both):
     assert svc.deployment("d1", as_of=4) == svc.deployment("d1")
     both.scan("d1", both.new, 4)
     assert svc.exposures(as_of=4) == svc.exposures() == []
+    assert svc.summary(as_of=4) == svc.summary()
     both.scan("d2", both.old, 4)
-    both.plan(9, day=6)
-    like(svc.exposures(as_of=4), [{"deployment_id": "d2", "opened_day": 4}])
+    assert svc.summary(as_of=4) == svc.summary()
+    both.flag("A1", 4)
+    both.change("d2", 4, criticality=1)
+    for day in (4, 6):
+        like(svc.exposures(as_of=4), [{"deployment_id": "d2", "opened_day": 4, "exploited": True}])
+        like(svc.summary(as_of=4), {"day": 4, "open_exposures": 1, "exploited_open": 1,
+                                    "risk": 900})
+        both.plan(0, day=day)
 
 
 def test_refused_and_repeated_requests_leave_the_past_alone(svc, both):
@@ -286,4 +293,25 @@ def test_a_kill_and_an_import_keep_every_day(svc):
             ok(svc.send("POST", "/_test/import", body=document), 204)
         played.play(1)
         if day in (9, 14, 20, 29):
+            played.compare_past()
+
+
+def test_every_export_has_the_whole_past(svc):
+    """Exports on every day of a fleet: each gives every day before it, not what an earlier
+    export or import had."""
+    played = Play(svc, 540, rules=False)
+    for day in range(14):
+        played.play(1)
+        document = ok(svc.get("/_test/export"))
+        if day % 3 == 2:
+            ok(svc.send("POST", "/_test/import", body=document), 204)
+    for step, change in enumerate([
+            lambda d, day: played.scan(d, {}), lambda d, day: played.scan(d, dict(
+                list(played.model.deployments[d]["running"].items())[:1])),
+            lambda d, day: (ok(svc.change(d, day, criticality=1 + day % 5)),
+                            played.model.change(d, day, criticality=1 + day % 5))]):
+        for n in (2 * step, 2 * step + 1):              # one kind of change between two exports
+            change(f"d{n}", played.day)
+            played.plan()
+            ok(svc.send("POST", "/_test/import", body=ok(svc.get("/_test/export"))), 204)
             played.compare_past()

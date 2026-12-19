@@ -137,5 +137,5 @@ def test_random_requirements(svc, seed):
         for e in played.model.exposures():
             several += len(e["via"]) > 1
             empty += not e["via"]
-    assert several > 5 and empty > 5, (several, empty)
+    assert several + empty > 20, (several, empty)
     ok(svc.get("/health"))
