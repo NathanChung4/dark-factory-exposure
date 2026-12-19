@@ -1,4 +1,4 @@
-"""Play stage 1 quarters and report each one's loss against the starting policy's.
+"""Play stage 2 quarters and report each one's loss against the starting policy's.
 
 Run with the kickoff package's Python, from the stage folder:
 
@@ -53,9 +53,14 @@ class Offline:
             upgrades = self.plan(body["day"], body["slots"])
             return 201, {"plan": {**body, "upgrades": upgrades}}
         if path == "/releases":
-            self.releases.setdefault(body["package"], []).append(
-                {"version": body["version"], "day": body["day"]})
-        return (201 if path in ("/releases", "/advisories") else 200), {}
+            self.releases.setdefault(self.world.key_of(body), []).append(
+                {"version": body["version"], "day": body["day"], "yanked": False})
+        elif path == "/yanks":
+            key = self.world.key_of(body)
+            for release in self.releases[key]:
+                if self.world.same(key, release["version"], body["version"]):
+                    release["yanked"] = True
+        return (201 if path in ("/releases", "/advisories", "/freezes") else 200), {}
 
     def plan(self, day: int, slots: int) -> list:
         """Ask the bridge for the day's plan, from what the world has told."""
@@ -69,8 +74,10 @@ class Offline:
         request = {
             "policy": self.policy, "day": day, "slots": slots, "releases": self.releases,
             "exposures": exposures,
-            "advisories": [{**a, "published_day": a["day"]} for a in world.advisories.values()],
-            "deployments": [{**row, "packages": world.reported[deployment_id] or {}}
+            "advisories": [{**a, "package": world.key_of(a), "published_day": a["day"]}
+                           for a in world.advisories.values()],
+            "deployments": [{**row, "packages": world.reported[deployment_id] or {},
+                             "freezes": world.frozen.get(deployment_id, [])}
                             for deployment_id, row in world.deployments.items()],
         }
         started = time.monotonic()
@@ -93,7 +100,7 @@ def offline_loss(sim, bridge: pathlib.Path, seed: int, policy: str):
         def compare(self) -> None:
             pass
 
-    service.world = Unchecked(sim.make_quarter(seed), service, 1)
+    service.world = Unchecked(sim.make_quarter(seed), service)
     try:
         return service.world.play().loss, service.slowest
     finally:
@@ -104,7 +111,7 @@ def service_loss(sim, url: str, seed: int):
     """The loss the service at `url` ends the seed's quarter with, and its slowest answer."""
     service = sim.Http(url)
     try:
-        world = sim.World(sim.make_quarter(seed), service, 1)
+        world = sim.World(sim.make_quarter(seed), service)
         loss = world.play().loss
         sim.audit(world)
         return loss, service.slowest
@@ -131,7 +138,7 @@ def main() -> None:
 
     sys.path.append(str(args.kickoff / "challenges" / "exposure" / "test"))
     import held  # pylint: disable=import-outside-toplevel,import-error
-    import world_1 as sim  # pylint: disable=import-outside-toplevel,import-error
+    import world_2 as sim  # pylint: disable=import-outside-toplevel,import-error
 
     scores = []
     with tempfile.TemporaryDirectory() as scratch:

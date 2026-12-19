@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"exposure/internal/planner"
 	"exposure/internal/version"
 )
 
+// Packages are written "<ecosystem>/<name>", as the simulator writes them.
 type request struct {
 	Policy      string `json:"policy"` // "plan" or "starting"
 	Day         int64  `json:"day"`
@@ -21,11 +23,13 @@ type request struct {
 		ID          string            `json:"deployment_id"`
 		Criticality int64             `json:"criticality"`
 		Windows     []int64           `json:"windows"`
+		Freezes     [][2]int64        `json:"freezes"`
 		Packages    map[string]string `json:"packages"`
 	} `json:"deployments"`
 	Releases map[string][]struct {
 		Version string `json:"version"`
 		Day     int64  `json:"day"`
+		Yanked  bool   `json:"yanked"`
 	} `json:"releases"`
 	Advisories []struct {
 		ID      string `json:"advisory_id"`
@@ -50,6 +54,7 @@ type request struct {
 
 type upgrade struct {
 	DeploymentID string `json:"deployment_id"`
+	Ecosystem    string `json:"ecosystem"`
 	Package      string `json:"package"`
 	Version      string `json:"version"`
 }
@@ -69,7 +74,7 @@ func main() {
 		}
 		upgrades := []upgrade{}
 		for _, u := range policy(input(&req)) {
-			upgrades = append(upgrades, upgrade{u.DeploymentID, u.Package, u.Version.String()})
+			upgrades = append(upgrades, upgrade{u.DeploymentID, string(u.Package.Ecosystem), u.Package.Name, u.Version.String()})
 		}
 		if err := out.Encode(upgrades); err != nil {
 			fail(err)
@@ -81,53 +86,69 @@ func main() {
 }
 
 func input(req *request) planner.Input {
-	in := planner.Input{Day: req.Day, Slots: req.Slots, Releases: map[string][]planner.Release{}}
+	in := planner.Input{Day: req.Day, Slots: req.Slots, Releases: map[version.Package][]planner.Release{}}
 	for _, d := range req.Deployments {
-		packages := map[string]version.Version{}
-		for name, v := range d.Packages {
-			packages[name] = parse(v)
+		packages := map[version.Package]version.Version{}
+		for key, v := range d.Packages {
+			p := pkg(key)
+			packages[p] = parse(p, v)
+		}
+		var freezes []planner.Freeze
+		for _, f := range d.Freezes {
+			freezes = append(freezes, planner.Freeze{From: f[0], Until: f[1]})
 		}
 		in.Deployments = append(in.Deployments, planner.Deployment{
-			ID: d.ID, Criticality: d.Criticality, Windows: d.Windows, Packages: packages,
+			ID: d.ID, Criticality: d.Criticality, Windows: d.Windows, Freezes: freezes, Packages: packages,
 		})
 	}
-	for pkg, releases := range req.Releases {
+	for key, releases := range req.Releases {
+		p := pkg(key)
 		for _, r := range releases {
-			in.Releases[pkg] = append(in.Releases[pkg], planner.Release{Version: parse(r.Version), Day: r.Day})
+			in.Releases[p] = append(in.Releases[p], planner.Release{Version: parse(p, r.Version), Day: r.Day, Yanked: r.Yanked})
 		}
 	}
 	for _, a := range req.Advisories {
+		p := pkg(a.Package)
 		var ranges []version.Range
 		for _, r := range a.Ranges {
-			ranges = append(ranges, version.Range{Introduced: bound(r.Introduced), Fixed: bound(r.Fixed)})
+			ranges = append(ranges, version.Range{Introduced: bound(p, r.Introduced), Fixed: bound(p, r.Fixed)})
 		}
 		in.Advisories = append(in.Advisories, planner.Advisory{
-			ID: a.ID, Package: a.Package, Ranges: ranges, Severity: a.Severity,
+			ID: a.ID, Package: p, Ranges: ranges, Severity: a.Severity,
 			Likelihood: a.Likelihood, PublishedDay: a.PublishedDay, ExploitedDay: a.ExploitedDay,
 		})
 	}
 	for _, e := range req.Exposures {
 		in.Exposures = append(in.Exposures, planner.Exposure{
-			DeploymentID: e.DeploymentID, AdvisoryID: e.AdvisoryID, Package: e.Package,
+			DeploymentID: e.DeploymentID, AdvisoryID: e.AdvisoryID, Package: pkg(e.Package),
 			OpenedDay: e.OpenedDay, FixBy: e.FixBy,
 		})
 	}
 	return in
 }
 
-func parse(s string) version.Version {
-	v, err := version.Parse(s)
+func pkg(key string) version.Package {
+	ecosystem, name, _ := strings.Cut(key, "/")
+	e, err := version.ParseEcosystem(ecosystem)
+	if err != nil {
+		fail(err)
+	}
+	return version.Package{Ecosystem: e, Name: name}
+}
+
+func parse(p version.Package, s string) version.Version {
+	v, err := version.Parse(p.Ecosystem, s)
 	if err != nil {
 		fail(err)
 	}
 	return v
 }
 
-func bound(s *string) *version.Version {
+func bound(p version.Package, s *string) *version.Version {
 	if s == nil {
 		return nil
 	}
-	v := parse(*s)
+	v := parse(p, *s)
 	return &v
 }
 
