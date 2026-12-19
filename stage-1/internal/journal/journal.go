@@ -4,7 +4,9 @@
 // Each record is framed as a 4-byte length, a 4-byte CRC-32C of the length and
 // the payload, and the payload. Append hands the frame to the kernel before it
 // returns, which is what surviving a killed process needs; flushing to disk runs
-// in the background so that a slow disk never delays a response.
+// in the background so that a slow disk does not delay a response. The kernel may
+// still hold back a write while the same file is being flushed, so flushes are
+// spaced out to keep that rare.
 package journal
 
 import (
@@ -17,12 +19,15 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 const (
 	fileName   = "journal.log"
 	tempName   = "journal.tmp"
 	headerSize = 8
+	// flushPause is the least time between background flushes.
+	flushPause = 200 * time.Millisecond
 )
 
 var (
@@ -39,8 +44,9 @@ type Journal struct {
 	size   int64
 	broken error // set once the file can no longer be appended to safely
 
-	dirty chan struct{} // has room for one pending flush request
-	done  chan struct{} // closed when the flusher has stopped
+	dirty   chan struct{} // has room for one pending flush request
+	closing chan struct{} // closed to stop the flusher
+	done    chan struct{} // closed when the flusher has stopped
 }
 
 // Open opens the journal in dir, creating both if needed, and returns every
@@ -66,11 +72,12 @@ func Open(dir string) (*Journal, [][]byte, error) {
 		return nil, nil, fmt.Errorf("journal: %w", err)
 	}
 	j := &Journal{
-		dir:   dir,
-		file:  file,
-		size:  size,
-		dirty: make(chan struct{}, 1),
-		done:  make(chan struct{}),
+		dir:     dir,
+		file:    file,
+		size:    size,
+		dirty:   make(chan struct{}, 1),
+		closing: make(chan struct{}),
+		done:    make(chan struct{}),
 	}
 	go j.flush()
 	return j, records, nil
@@ -205,7 +212,7 @@ func (j *Journal) Close() error {
 		return nil
 	}
 	j.broken = errClosed
-	close(j.dirty)
+	close(j.closing)
 	file := j.file
 	j.mu.Unlock()
 
@@ -221,16 +228,26 @@ func (j *Journal) requestFlush() {
 	}
 }
 
-// flush syncs after writes without holding the lock, so Append never waits.
+// flush syncs after writes without holding the lock that Append takes.
 func (j *Journal) flush() {
 	defer close(j.done)
-	for range j.dirty {
+	for {
+		select {
+		case <-j.dirty:
+		case <-j.closing:
+			return
+		}
 		j.mu.Lock()
 		file := j.file
 		j.mu.Unlock()
 		// A failure leaves the data in the kernel, which is all a response
 		// promises; Close reports a disk that still cannot be written.
 		_ = file.Sync()
+		select {
+		case <-time.After(flushPause):
+		case <-j.closing:
+			return
+		}
 	}
 }
 
