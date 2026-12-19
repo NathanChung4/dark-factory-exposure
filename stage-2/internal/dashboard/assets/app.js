@@ -1,0 +1,167 @@
+"use strict";
+
+// The page holds no fleet data of its own: every look is a fresh read, and only
+// the answer to the latest read is shown.
+
+const PAGE_SIZE = 50;
+const FIGURES = ["day", "open_exposures", "overdue", "exploited_open", "risk"];
+
+const byId = (id) => document.getElementById(id);
+
+let token = null; // the token the fleet was last opened with
+let latest = 0;   // number of the newest read
+
+class NotOps extends Error {}
+
+async function get(path) {
+  let headers;
+  try {
+    headers = new Headers({ Authorization: `Bearer ${token}` });
+  } catch {
+    throw new NotOps(); // no token the service issues has such characters
+  }
+  const response = await fetch(path, { headers, cache: "no-store" });
+  if (response.status === 401 || response.status === 403) {
+    throw new NotOps();
+  }
+  if (!response.ok) {
+    throw new Error(`the service answered ${response.status}`);
+  }
+  return response.json();
+}
+
+// read fetches the fleet and shows it, unless a newer read has started since.
+async function read() {
+  const number = ++latest;
+  const ecosystem = byId("ecosystem").value;
+  const query = new URLSearchParams({ limit: PAGE_SIZE });
+  if (ecosystem) {
+    query.set("ecosystem", ecosystem);
+  }
+  say("token-error", "");
+  say("connection-error", "");
+  byId("intro").hidden = true;
+  byId("progress").textContent = "Reading the fleet…";
+  byId("fleet").setAttribute("aria-busy", "true");
+
+  try {
+    // Only the summary is for ops alone, so it decides whether to show anything.
+    const [summary, list] = await Promise.all([get("/summary"), get(`/exposures?${query}`)]);
+    if (number === latest) {
+      show(summary, list, ecosystem);
+    }
+  } catch (problem) {
+    if (number !== latest) {
+      return;
+    }
+    clear();
+    if (problem instanceof NotOps) {
+      say("token-error", "That is not the ops token. Enter the current one and open again.");
+    } else {
+      say("connection-error", "Could not read the fleet. Check the connection, then refresh or open again.");
+    }
+  }
+  if (number === latest) {
+    byId("progress").textContent = "";
+    byId("fleet").removeAttribute("aria-busy");
+  }
+}
+
+function say(id, message) {
+  const element = byId(id);
+  element.textContent = message;
+  element.hidden = !message;
+}
+
+// clear removes every part of the fleet from the page.
+function clear() {
+  byId("fleet").hidden = true;
+  for (const name of FIGURES) {
+    byId(name).textContent = "";
+  }
+  clearList();
+}
+
+function clearList() {
+  byId("rows").replaceChildren();
+  byId("table").hidden = true;
+  byId("more").hidden = true;
+  byId("empty").hidden = true;
+}
+
+function show(summary, list, ecosystem) {
+  for (const name of FIGURES) {
+    byId(name).textContent = String(summary[name]);
+  }
+  clearList();
+  byId("rows").replaceChildren(...list.exposures.map((exposure) => row(exposure, summary.day)));
+  byId("table").hidden = list.exposures.length === 0;
+  byId("more").hidden = !list.has_more;
+  if (list.exposures.length === 0) {
+    say("empty", ecosystem
+      ? `No open exposures in ${ecosystem}.`
+      : "No open exposures. Nothing the fleet runs is affected by a published advisory.");
+  }
+  byId("fleet").hidden = false;
+}
+
+function row(exposure, today) {
+  const name = `exposure-${exposure.deployment_id}/${exposure.advisory_id}`;
+  const state = exposure.exploited ? "exploited" : exposure.overdue ? "overdue" : "open";
+  const late = today - exposure.fix_by;
+  const due = late > 0 ? `${days(late)} late` : late === 0 ? "today" : `in ${days(-late)}`;
+
+  const tr = document.createElement("tr");
+  tr.dataset.testid = name;
+  tr.className = state;
+  tr.append(
+    cell("Deployment", text(exposure.deployment_id)),
+    cell("Advisory", text(exposure.advisory_id)),
+    cell("Package", text(`${exposure.ecosystem} ${exposure.package}`, `${name}-package`)),
+    cell("Version", text(exposure.version, `${name}-version`)),
+    cell("Fix by day", text(String(exposure.fix_by), `${name}-due`), text(due, null, late > 0 ? "when late" : "when")),
+    cell("State", text(state, `${name}-state`, `badge ${state}`)),
+  );
+  return tr;
+}
+
+function days(count) {
+  return count === 1 ? "1 day" : `${count} days`;
+}
+
+function cell(label, ...content) {
+  const td = document.createElement("td");
+  td.dataset.label = label;
+  const value = document.createElement("div");
+  value.append(...content);
+  td.append(value);
+  return td;
+}
+
+// text makes a span holding exactly the given text, never read as HTML.
+function text(content, testid, className) {
+  const span = document.createElement("span");
+  span.textContent = content;
+  if (testid) {
+    span.dataset.testid = testid;
+  }
+  if (className) {
+    span.className = className;
+  }
+  return span;
+}
+
+byId("open-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  token = byId("token").value;
+  clear(); // a different token may not be allowed to see what is there
+  byId("refresh").hidden = false;
+  read();
+});
+
+byId("refresh").addEventListener("click", () => read());
+
+byId("ecosystem").addEventListener("change", () => {
+  clearList(); // rows of the previous filter must not pass for this one's
+  read();
+});

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 
+	"exposure/internal/dashboard"
 	"exposure/internal/planner"
 	"exposure/internal/store"
 )
@@ -34,6 +35,9 @@ type route struct {
 func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/health", s.health},
+		{"GET", "/dashboard", file("index.html", "text/html; charset=utf-8")},
+		{"GET", "/dashboard/app.css", file("app.css", "text/css; charset=utf-8")},
+		{"GET", "/dashboard/app.js", file("app.js", "text/javascript; charset=utf-8")},
 		{"POST", "/_test/reset", s.reset},
 		{"GET", "/_test/export", s.export},
 		{"POST", "/_test/import", s.restore},
@@ -121,3 +125,9 @@ func send(w http.ResponseWriter, status int, data []byte) {
 func writeJSON(w http.ResponseWriter, status int, value any) { send(w, status, encode(value)) }
 
 func writeError(w http.ResponseWriter, e *apiError) { writeJSON(w, e.status, e.body()) }
+
+// file serves one of the dashboard's files, which need no token.
+func file(name, contentType string) func(http.ResponseWriter, *http.Request, string) {
+	serve := dashboard.File(name, contentType)
+	return func(w http.ResponseWriter, r *http.Request, _ string) { serve(w, r) }
+}
