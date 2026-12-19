@@ -21,6 +21,8 @@ func (s *Server) plans() endpoint {
 					return nil, conflict("already_planned", "that day already has a plan")
 				}
 				plan := store.Plan{Day: day, Slots: slots, Upgrades: []store.Upgrade{}}
+				s.reads.planning.Store(true)
+				defer s.reads.planning.Store(false)
 				for _, u := range s.policy(tx.State.PlanInput(day, slots)) {
 					plan.Upgrades = append(plan.Upgrades, store.Upgrade{
 						DeploymentID: u.DeploymentID,

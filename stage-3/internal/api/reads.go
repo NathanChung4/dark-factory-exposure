@@ -12,6 +12,7 @@ type view func(state *store.State, caller store.Caller, r *http.Request, id stri
 // get serves a read, checking the token and permission before the view.
 func (s *Server) get(allow store.Role, answer view) func(http.ResponseWriter, *http.Request, string) {
 	return func(w http.ResponseWriter, r *http.Request, id string) {
+		defer s.reads.take()()
 		var result any
 		var refusal *apiError
 		s.store.Read(func(state *store.State) {

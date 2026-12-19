@@ -21,10 +21,13 @@ type Policy func(planner.Input) []planner.Upgrade
 type Server struct {
 	store  *store.Store
 	policy Policy
+	reads  *turns
 }
 
 // New returns a server over s that plans with policy.
-func New(s *store.Store, policy Policy) *Server { return &Server{store: s, policy: policy} }
+func New(s *store.Store, policy Policy) *Server {
+	return &Server{store: s, policy: policy, reads: newTurns()}
+}
 
 // route is a method on a path. A segment "*" in the path matches one id.
 type route struct {
