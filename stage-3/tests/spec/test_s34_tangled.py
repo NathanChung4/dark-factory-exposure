@@ -12,8 +12,8 @@ import pytest
 
 import starting_policy
 from model import Model
-from support import (FEED, LIMIT, OPS, REPORT, SCANNER, Service, advisory, deployment, ok,
-                     team_token, together)
+from support import (FEED, IN_FLIGHT, LIMIT, OPS, REPORT, SCANNER, Service, advisory, deployment,
+                     ok, team_token, together)
 from versions import CRANE, PLAIN, WREN
 
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
@@ -314,18 +314,31 @@ def test_dense_requirements_on_many_deployments(svc, count, seed):
     assert took <= LIMIT, f"a plan took {took:.2f} s, the limit is {LIMIT} s"
 
 
-def reads(svc, least, until=None):
-    """The seconds of every read of eight readers, for `least` seconds and until `until` is done."""
+def reads(url, least, until=None):
+    """The slowest of fifty reads kept in flight for `least` seconds and until `until` is done."""
+    readers = Service(url)                      # connections of their own, beside the plan's
     end = time.perf_counter() + least
 
     def reader():
-        took = []
+        slowest = 0
         while time.perf_counter() < end or (until and not until.done()):
             began = time.perf_counter()
-            svc.summary()
-            took.append(time.perf_counter() - began)
-        return took
-    return [t for each in together([reader] * 8, width=8) for t in each]
+            readers.summary()                   # each also held to the 1 s of §2
+            slowest = max(slowest, time.perf_counter() - began)
+        return slowest
+    try:
+        return max(together([reader] * IN_FLIGHT))
+    finally:
+        readers.close()
+
+
+def plan_among_reads(svc, day, slots):
+    """(seconds of a plan with fifty reads in flight, the slowest read then, the slowest alone)"""
+    alone = reads(svc.base_url, 0.5)
+    with ThreadPoolExecutor(1) as pool:
+        plan = pool.submit(lambda: time.sleep(0.1) or svc.timed_plan(day, slots))
+        during = reads(svc.base_url, 0.5, plan)
+        return plan.result()[1], during, alone
 
 
 @pytest.mark.parametrize("seed", range(2))
@@ -385,11 +398,9 @@ def test_every_deployment_runs_its_own_versions(svc, releases, most, width, seed
         assert releases > 60 or not missed, f"D35: {missed} of 300 missed ({took:.2f} s)"
     what = f"own versions, {releases} releases, {most} requirements, width {width}:"
     REPORT.append(f"{what} slowest plan {slowest:.3f} s; upgrades {sizes}")
-    alone = max(reads(svc, 0.5))
-    with ThreadPoolExecutor(1) as pool:
-        plan = pool.submit(svc.timed_plan, 2, 1000)
-        during = max(reads(svc, 0.5, plan))     # each also held to the 1 s of §2
-        slowest = max(slowest, plan.result()[1])
-    REPORT.append(f"{what} slowest read {during:.3f} s during a plan, {alone:.3f} s alone")
+    loaded, during, alone = plan_among_reads(svc, 2, 1000)
+    REPORT.append(f"{what} with fifty reads in flight the plan {loaded:.3f} s, "
+                  f"the slowest read {during:.3f} s, without a plan {alone:.3f} s")
+    assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
     assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
     assert during <= max(READ, 2 * alone), f"a read waited {during:.2f} s for a plan"
