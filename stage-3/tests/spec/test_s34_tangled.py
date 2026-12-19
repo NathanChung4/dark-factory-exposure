@@ -14,7 +14,7 @@ import starting_policy
 from model import Model
 from support import (FEED, IN_FLIGHT, LIMIT, OPS, REPORT, SCANNER, Service, advisory, deployment,
                      ok, team_token, together)
-from versions import CRANE, PLAIN, WREN
+from versions import CRANE, HERON, PLAIN, WREN
 
 DEPLOYMENTS = [f"d{n}" for n in range(300)]
 BLOCK = 30
@@ -341,6 +341,16 @@ def plan_among_reads(svc, day, slots):
         return plan.result()[1], during, alone
 
 
+def judge_times(svc, what, slowest, day, slots):
+    """The two limits for a plan, and the one for reads during it, as set for S3-4."""
+    loaded, during, alone = plan_among_reads(svc, day, slots)
+    REPORT.append(f"{what} slowest plan {slowest:.3f} s; with fifty reads in flight {loaded:.3f} s,"
+                  f" the slowest read {during:.3f} s, without a plan {alone:.3f} s")
+    assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
+    assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
+    assert during <= max(READ, 2 * alone), f"a read waited {during:.2f} s for a plan"
+
+
 @pytest.mark.parametrize("seed", range(2))
 @pytest.mark.parametrize("releases, most, width", [(60, 8, 40), (60, 10, 40), (100, 10, 60)])
 def test_every_deployment_runs_its_own_versions(svc, releases, most, width, seed):
@@ -397,10 +407,97 @@ def test_every_deployment_runs_its_own_versions(svc, releases, most, width, seed
         missed, _ = missed_by(model, plan, DEPLOYMENTS, names[0], moves, slots)
         assert releases > 60 or not missed, f"D35: {missed} of 300 missed ({took:.2f} s)"
     what = f"own versions, {releases} releases, {most} requirements, width {width}:"
-    REPORT.append(f"{what} slowest plan {slowest:.3f} s; upgrades {sizes}")
-    loaded, during, alone = plan_among_reads(svc, 2, 1000)
-    REPORT.append(f"{what} with fifty reads in flight the plan {loaded:.3f} s, "
-                  f"the slowest read {during:.3f} s, without a plan {alone:.3f} s")
-    assert loaded < LIMIT, f"a plan took {loaded:.2f} s among reads, the limit is {LIMIT} s"
-    assert slowest <= AIM, f"a plan took {slowest:.2f} s, D33 allows {AIM} s"
-    assert during <= max(READ, 2 * alone), f"a read waited {during:.2f} s for a plan"
+    REPORT.append(f"{what} upgrades {sizes}")
+    judge_times(svc, what, slowest, 2, 1000)
+
+
+# Kinds of fleet that took a plan 1.3 to 5.6 s. Every release requires `most` packages of its own
+# choice. `old`: what runs is among the first releases, this share of them. `width`: of a range, as
+# a share of the releases. `around`: a range is anywhere, holds the release's own number, or goes
+# on from there without end. `runs`: a deployment runs any 30 packages, the first 30, or the first
+# 30 at one number. `upto`: how far the advisories reach.
+SLOW = {
+    "a search per list": dict(
+        ecosystem=HERON, packages=45, releases=66, most=5, width=.15, around="anywhere", old=.10,
+        runs="first", advisories=30, spread=100, upto=1.0, slots=30),
+    "a hundred releases": dict(
+        ecosystem=CRANE, packages=30, releases=100, most=10, width=.15, around="own", old=.33,
+        runs="first", advisories=600, spread=100, upto=.60, slots=1000),
+    "ranges without end": dict(
+        ecosystem=PLAIN, packages=30, releases=100, most=3, width=.05, around="onward", old=.10,
+        runs="any", advisories=100, spread=100, upto=.10, slots=1000),
+    "one slot": dict(
+        ecosystem=WREN, packages=35, releases=80, most=8, width=.90, around="own", old=.90,
+        runs="first", advisories=30, spread=30, upto=.60, slots=1),
+    "gains after each purchase": dict(
+        ecosystem=WREN, packages=30, releases=30, most=5, width=.50, around="anywhere", old=.60,
+        runs="one number", advisories=300, spread=100, upto=.60, slots=30),
+}
+
+
+def slow_fleet(svc, rng, ecosystem, packages, releases, most, width, around, old, runs, advisories,
+               spread, upto, slots, count=300):
+    """Set up `count` deployments of one kind of SLOW, and give the model of them."""
+    ids = DEPLOYMENTS[:count]
+    body = {"teams": [{"team_id": "t1", "token": team_token("t1")}],
+            "deployments": [deployment(d, "t1", rng.randint(1, 5)) for d in ids],
+            "feed_token": FEED, "scanner_token": SCANNER, "ops_token": OPS}
+    ok(svc.reset(body), 204)
+    model = Model(body)
+    old, width = max(1, int(releases * old)), max(1, int(releases * width))
+
+    def text(n):
+        return f"1.{n}" if ecosystem == CRANE else f"1.{n}.0"
+    names = [(ecosystem, f"p{i}") for i in range(packages)]
+    calls = []
+    for i, name in enumerate(names):
+        for n in range(releases):
+            wants = []
+            for j in rng.sample([j for j in range(packages) if j != i], most):
+                middle = rng.randrange(releases) if around == "anywhere" else n
+                low = middle - rng.randrange(width)
+                high = releases if around == "onward" else low + width
+                if n < old and around == "anywhere":    # what runs fits together
+                    low, high = 0, old
+                wants.append((f"p{j}", text(low) if low > 0 else None,
+                              text(max(high, 1)) if high < releases else None))
+            model.release(name, text(n), 0, wants)
+            calls.append(lambda name=name, n=n, wants=wants: svc.release(
+                name, text(n), 0, requires=wants))
+    for n in range(advisories):
+        sent = advisory(f"A{n}", names[n % min(packages, spread)],
+                        [(None, text(rng.randint(1, max(1, int((releases - 1) * upto)))))],
+                        rng.randint(1, 100), rng.randint(0, 1000), 0)
+        model.publish(sent)
+        calls.append(lambda sent=sent: svc.post("/advisories", FEED, sent))
+    for answer in together(calls, width=8):
+        ok(answer, 201)
+    scans = []
+    for d in ids:
+        one = rng.randrange(old)
+        which = rng.sample(names, BLOCK) if runs == "any" else names[:BLOCK]
+        running = {name: text(one if runs == "one number" else rng.randrange(old))
+                   for name in which}
+        model.scan(d, running, 0)
+        scans.append(lambda d=d, running=running: svc.scan(d, running, 0))
+    for answer in together(scans, width=8):
+        ok(answer)
+    return model
+
+
+@pytest.mark.parametrize("seed", range(2))
+@pytest.mark.parametrize("kind", SLOW)
+def test_the_slowest_kinds_of_fleet(svc, kind, seed):
+    """Each kind asks for thousands of searches or gains in one plan, also where few slots or no
+    set at all come of it. The plan keeps rule 3 and its time; D35 allows it to miss sets here."""
+    slots = SLOW[kind]["slots"]
+    model = slow_fleet(svc, random.Random(f"{kind} {seed}"), **SLOW[kind])
+    slowest, sizes = 0, []
+    for day in (0, 1):
+        plan, took = svc.timed_plan(day, slots)
+        slowest = max(slowest, took)
+        model.day = day
+        model.check_plan(plan, day, slots, sets=False)
+        sizes.append(len(plan["upgrades"]))
+    what = f"slow kind, {kind}, {slots} slots: upgrades {sizes},"
+    judge_times(svc, what, slowest, 2, slots)
