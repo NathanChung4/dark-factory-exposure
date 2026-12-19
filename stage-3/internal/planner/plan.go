@@ -145,20 +145,19 @@ func (b *board) seat(in *Input, shapes *shapes) {
 // sharedSets bounds the sets offered to every deployment. Each is priced on all
 // that can use part of it, so their number is what a plan's time grows with.
 // Beyond it a set is still found when the plan is completed.
-const sharedSets = 200
+const sharedSets = 50
 
-// wanted is a set of several upgrades that some deployment needs to close an
-// exposure.
+// wanted is a set of several upgrades that some deployments can use.
 type wanted struct {
 	name   string
 	picks  []pick
 	u      *unit   // the first that wants it
-	weight float64 // of the exposures it would close, over all that want it
+	weight float64 // of the exposures to the packages it was found for
+	units  int     // how often it was found
 }
 
 // propose makes the offers: for each package of each deployment the release to
-// prefer if it can move alone, and where that closes nothing for a package that
-// is exposed, the smallest set of upgrades that does.
+// prefer if it can move alone, and the sets that take it where it cannot go so.
 func (b *board) propose() {
 	alone := newLedger(1 << 30) // nothing taken, room for any set
 	var sets []*wanted
@@ -173,13 +172,8 @@ func (b *board) propose() {
 			if single >= 0 {
 				b.offer(u, []pick{{v.pkg, single}})
 			}
-			if !v.exposed() || (single >= 0 && v.closes(single)) {
-				continue
-			}
 			if v.sets == nil {
-				fresh := newAssignment(u.a.shape)
-				set, _ := smallestSet(&fresh, alone, i, v.closes)
-				v.sets = [][]step{set}
+				v.sets = setsFor(u.a.shape, i, single, alone)
 			}
 			for _, set := range v.sets {
 				switch picks := b.picks(u.a.shape, set); {
@@ -195,16 +189,41 @@ func (b *board) propose() {
 						sets = append(sets, w)
 					}
 					w.weight += m.weight()
+					w.units++
 				}
 			}
 		}
 	}
 	slices.SortFunc(sets, func(a, b *wanted) int {
-		return cmp.Or(cmp.Compare(b.weight, a.weight), cmp.Compare(a.name, b.name))
+		return cmp.Or(cmp.Compare(b.weight, a.weight), cmp.Compare(b.units, a.units), cmp.Compare(a.name, b.name))
 	})
 	for _, w := range sets[:min(len(sets), sharedSets)] {
 		b.offer(w.u, w.picks)
 	}
+}
+
+// setsFor returns the smallest sets that do for variable i what its single
+// release does not: close an exposure, and reach the newest release, which is
+// the one least likely to be in a later advisory.
+func setsFor(s *shape, i, single int, l *ledger) [][]step {
+	v := &s.vars[i]
+	sets := [][]step{}
+	add := func(roots func(to int) bool) {
+		fresh := newAssignment(s)
+		if set, ok := smallestSet(&fresh, l, i, roots); ok {
+			sets = append(sets, set)
+		}
+	}
+	if v.exposed() && !(single >= 0 && v.closes(single)) {
+		add(v.closes)
+	}
+	if newest := v.newest(); newest >= 0 && newest != single {
+		// Releases that requirements cannot tell from the newest are as good.
+		add(func(to int) bool {
+			return to == newest || v.state.kinds[to] == v.state.kinds[newest] && v.state.risk[to] <= v.state.risk[newest]
+		})
+	}
+	return sets
 }
 
 // picks names the upgrades of a set, by package.

@@ -1,14 +1,16 @@
-"""Play stage 2 quarters and report each one's loss against the starting policy's.
+"""Play stage 3 quarters and report each one's loss against the starting policy's.
 
 Run with the kickoff package's Python, from the stage folder:
 
-    python tools/quarters.py --kickoff <kickoff package> --seeds 100-109 [--url URL]
+    python tools/quarters.py --kickoff <kickoff package> --seeds 100-109 \
+        [--profile shared] [--largest] [--slots 1000] [--url URL]
 
 The starting policy's loss is always worked out offline, by the planner bridge
 (tools/planbridge). With --url the planner's loss is measured on the service at
 that address, and audited; without it, offline through the same bridge. Offline
 play keeps the simulator's checks of every plan but not of what a service
-reports.
+reports. --slots gives every day that many, to see how much of the loss more
+slots could remove.
 """
 import argparse
 import json
@@ -53,8 +55,11 @@ class Offline:
             upgrades = self.plan(body["day"], body["slots"])
             return 201, {"plan": {**body, "upgrades": upgrades}}
         if path == "/releases":
+            ecosystem = body.get("ecosystem", "plain")
             self.releases.setdefault(self.world.key_of(body), []).append(
-                {"version": body["version"], "day": body["day"], "yanked": False})
+                {"version": body["version"], "day": body["day"], "yanked": False,
+                 "requires": [{"package": f"{ecosystem}/{r['package']}", "range": r["range"]}
+                              for r in body.get("requires", [])]})
         elif path == "/yanks":
             key = self.world.key_of(body)
             for release in self.releases[key]:
@@ -90,8 +95,8 @@ class Offline:
         return json.loads(line)
 
 
-def offline_loss(sim, bridge: pathlib.Path, seed: int, policy: str):
-    """The loss of `policy` on the seed's quarter, and the slowest plan in seconds."""
+def offline_loss(sim, bridge: pathlib.Path, quarter: dict, policy: str):
+    """The loss of `policy` on the quarter, and the slowest plan in seconds."""
     service = Offline(sim, bridge, policy)
 
     class Unchecked(sim.World):
@@ -100,18 +105,18 @@ def offline_loss(sim, bridge: pathlib.Path, seed: int, policy: str):
         def compare(self) -> None:
             pass
 
-    service.world = Unchecked(sim.make_quarter(seed), service)
+    service.world = Unchecked(quarter, service)
     try:
         return service.world.play().loss, service.slowest
     finally:
         service.close()
 
 
-def service_loss(sim, url: str, seed: int):
-    """The loss the service at `url` ends the seed's quarter with, and its slowest answer."""
+def service_loss(sim, url: str, quarter: dict):
+    """The loss the service at `url` ends the quarter with, and its slowest answer."""
     service = sim.Http(url)
     try:
-        world = sim.World(sim.make_quarter(seed), service)
+        world = sim.World(quarter, service)
         loss = world.play().loss
         sim.audit(world)
         return loss, service.slowest
@@ -128,32 +133,46 @@ def seed_list(text: str) -> list[int]:
     return seeds
 
 
+def quarter_of(sim, args, seed: int) -> dict:
+    """The seed's quarter as asked for. Playing one changes it, so each play takes its own."""
+    size = sim.largest(args.profile) if args.largest else {}
+    quarter = sim.make_quarter(seed, profile=args.profile, **size)
+    if args.slots is not None:
+        for day in quarter["days"]:
+            day["slots"] = args.slots
+    return quarter
+
+
 def main() -> None:
     """Play the quarters and print the table."""
     parser = argparse.ArgumentParser(description=__doc__.partition("\n")[0])
     parser.add_argument("--kickoff", required=True, type=pathlib.Path)
     parser.add_argument("--seeds", type=seed_list, default=seed_list("100-109"))
+    parser.add_argument("--profile", default="standard", help="the simulator's kind of quarter")
+    parser.add_argument("--largest", action="store_true", help="quarters at the full data volume")
+    parser.add_argument("--slots", type=int, help="slots every day, instead of the quarter's")
     parser.add_argument("--url", help="a running service to measure instead of the offline planner")
     args = parser.parse_args()
 
     sys.path.append(str(args.kickoff / "challenges" / "exposure" / "test"))
     import held  # pylint: disable=import-outside-toplevel,import-error
-    import world_2 as sim  # pylint: disable=import-outside-toplevel,import-error
+    import world_3 as sim  # pylint: disable=import-outside-toplevel,import-error
 
     scores = []
     with tempfile.TemporaryDirectory() as scratch:
         bridge = build_bridge(pathlib.Path(scratch) / "planbridge")
         print(f"{'seed':>6} {'loss':>12} {'starting':>12} {'score':>6} {'slowest s':>9}")
         for seed in args.seeds:
-            start_loss, _ = offline_loss(sim, bridge, seed, "starting")
+            start_loss, _ = offline_loss(sim, bridge, quarter_of(sim, args, seed), "starting")
             if args.url:
-                loss, slowest = service_loss(sim, args.url, seed)
+                loss, slowest = service_loss(sim, args.url, quarter_of(sim, args, seed))
             else:
-                loss, slowest = offline_loss(sim, bridge, seed, "plan")
+                loss, slowest = offline_loss(sim, bridge, quarter_of(sim, args, seed), "plan")
             scores.append(held.quarter_score(loss, start_loss))
             print(f"{seed:>6} {loss:>12} {start_loss:>12} {scores[-1]:>6} {slowest:>9.3f}",
                   flush=True)
-    print(f"mean score over {len(scores)} quarters: {sum(scores) / len(scores):.1f}")
+    print(f"{args.profile}{' largest' if args.largest else ''}: mean score over "
+          f"{len(scores)} quarters: {sum(scores) / len(scores):.1f}")
 
 
 if __name__ == "__main__":

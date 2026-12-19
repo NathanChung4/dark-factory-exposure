@@ -27,17 +27,18 @@ type request struct {
 		Packages    map[string]string `json:"packages"`
 	} `json:"deployments"`
 	Releases map[string][]struct {
-		Version string `json:"version"`
-		Day     int64  `json:"day"`
-		Yanked  bool   `json:"yanked"`
+		Version  string `json:"version"`
+		Day      int64  `json:"day"`
+		Yanked   bool   `json:"yanked"`
+		Requires []struct {
+			Package string `json:"package"`
+			Range   span   `json:"range"`
+		} `json:"requires"`
 	} `json:"releases"`
 	Advisories []struct {
-		ID      string `json:"advisory_id"`
-		Package string `json:"package"`
-		Ranges  []struct {
-			Introduced *string `json:"introduced"`
-			Fixed      *string `json:"fixed"`
-		} `json:"ranges"`
+		ID           string `json:"advisory_id"`
+		Package      string `json:"package"`
+		Ranges       []span `json:"ranges"`
 		Severity     int64  `json:"severity"`
 		Likelihood   int64  `json:"likelihood"`
 		PublishedDay int64  `json:"published_day"`
@@ -50,6 +51,12 @@ type request struct {
 		OpenedDay    int64  `json:"opened_day"`
 		FixBy        int64  `json:"fix_by"`
 	} `json:"exposures"`
+}
+
+// span is a range of versions as the specification writes it.
+type span struct {
+	Introduced *string `json:"introduced"`
+	Fixed      *string `json:"fixed"`
 }
 
 type upgrade struct {
@@ -104,14 +111,19 @@ func input(req *request) planner.Input {
 	for key, releases := range req.Releases {
 		p := pkg(key)
 		for _, r := range releases {
-			in.Releases[p] = append(in.Releases[p], planner.Release{Version: parse(p, r.Version), Day: r.Day, Yanked: r.Yanked})
+			release := planner.Release{Version: parse(p, r.Version), Day: r.Day, Yanked: r.Yanked}
+			for _, asked := range r.Requires {
+				on := pkg(asked.Package)
+				release.Requires = append(release.Requires, planner.Requirement{Package: on, Range: rangeOf(on, asked.Range)})
+			}
+			in.Releases[p] = append(in.Releases[p], release)
 		}
 	}
 	for _, a := range req.Advisories {
 		p := pkg(a.Package)
 		var ranges []version.Range
 		for _, r := range a.Ranges {
-			ranges = append(ranges, version.Range{Introduced: bound(p, r.Introduced), Fixed: bound(p, r.Fixed)})
+			ranges = append(ranges, rangeOf(p, r))
 		}
 		in.Advisories = append(in.Advisories, planner.Advisory{
 			ID: a.ID, Package: p, Ranges: ranges, Severity: a.Severity,
@@ -142,6 +154,10 @@ func parse(p version.Package, s string) version.Version {
 		fail(err)
 	}
 	return v
+}
+
+func rangeOf(p version.Package, s span) version.Range {
+	return version.Range{Introduced: bound(p, s.Introduced), Fixed: bound(p, s.Fixed)}
 }
 
 func bound(p version.Package, s *string) *version.Version {

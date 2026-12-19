@@ -126,7 +126,7 @@ func (s *shape) network() *network {
 
 func (n *network) join(b *shapes, i, j int) {
 	s := n.shape
-	mine, theirs := s.keeps(i, j), s.keeps(j, i)
+	mine, theirs := b.keeping(s, i, j), b.keeping(s, j, i)
 	var with, back []bitset
 	if p, q := s.vars[i].state, s.vars[j].state; p != nil && q != nil {
 		with = b.goingWith(s.vars[i].pkg, s.vars[j].pkg)
@@ -150,6 +150,28 @@ func (s *shape) runsAll(needs []need) bool {
 		}
 	}
 	return true
+}
+
+// staying is what bitsets of releases that go with another staying depend on:
+// the package, and the other's running version.
+type staying struct {
+	pkg   version.Package
+	other *move
+}
+
+// keeping is keeps, worked out once for all shapes that ask the same.
+func (b *shapes) keeping(s *shape, i, j int) bitset {
+	other := s.vars[j].move
+	if other == nil {
+		return s.keeps(i, j)
+	}
+	key := staying{s.vars[i].pkg, other}
+	set, ok := b.kept[key]
+	if !ok {
+		set = s.keeps(i, j)
+		b.kept[key] = set
+	}
+	return set
 }
 
 // keeps returns the releases of variable i that may be installed while variable

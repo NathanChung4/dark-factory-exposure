@@ -31,7 +31,7 @@ type variable struct {
 	users   []user   // what the releases the others run ask of it
 	alone   bitset   // releases it may move to with no other moving, built on demand
 	single  int      // the release to prefer when it moves alone, -1 for none, unset before asked
-	sets    [][]step // the smallest closing set, found on demand
+	sets    [][]step // those that do what moving alone does not, found on demand
 }
 
 type user struct {
@@ -46,10 +46,11 @@ type shapes struct {
 	catalog map[version.Package]*packageState
 	byList  map[string]*shape
 	links   map[packages][]bitset
+	kept    map[staying]bitset
 }
 
 func newShapes(catalog map[version.Package]*packageState) *shapes {
-	return &shapes{catalog: catalog, byList: map[string]*shape{}, links: map[packages][]bitset{}}
+	return &shapes{catalog: catalog, byList: map[string]*shape{}, links: map[packages][]bitset{}, kept: map[staying]bitset{}}
 }
 
 func (s *shapes) of(running map[version.Package]version.Version) *shape {
@@ -261,6 +262,18 @@ func (v *variable) exposed() bool {
 		return true
 	}
 	return false
+}
+
+// newest returns the newest release the variable may move to, or -1.
+func (v *variable) newest() int {
+	if v.state != nil {
+		for to := len(v.state.releases) - 1; to >= v.move.next; to-- {
+			if !v.state.releases[to].Yanked {
+				return to
+			}
+		}
+	}
+	return -1
 }
 
 // closes reports whether moving to the release gets out of an advisory.
