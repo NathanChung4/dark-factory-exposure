@@ -19,7 +19,7 @@ The image needs the network only while it is built. The running service needs no
 |---|---|---|
 | `PORT` | `8080` | port to listen on |
 | `DATA_DIR` | `/data` in the container | where the journal is kept |
-| `EXPOSURE_POLICY` | (our planner) | `starting` plans with the policy of specification §14 |
+| `EXPOSURE_POLICY` | (our planner) | `starting` plans with the policy of specification §14. It is for measuring only, as what the planner is compared with: leave it unset to run the service |
 
 State lives in the container's `/data`, so it survives a restart of the
 container, even after a kill:
