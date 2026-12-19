@@ -52,14 +52,26 @@ def starting():
         yield url
 
 
+@contextlib.contextmanager
+def earlier(stage):
+    """The service of an earlier stage, built from the frozen folder beside this stage's."""
+    folder = pathlib.Path(__file__).resolve().parents[3] / stage
+    assert (folder / "Dockerfile").is_file(), f"upgrade checks need the earlier stage: {folder}"
+    image = f"spec-tester-earlier-{stage}"
+    support.docker_run("build", "-q", "-t", image, str(folder))
+    with container(f"earlier-{stage}", image) as url:
+        yield url
+
+
 @pytest.fixture(scope="session")
 def stage_1():
-    """The stage 1 service, built from the frozen folder beside this stage's. Yields its
-    address; the container is removed at the end."""
-    folder = pathlib.Path(__file__).resolve().parents[3] / "stage-1"
-    assert (folder / "Dockerfile").is_file(), f"upgrade checks need the stage 1 folder: {folder}"
-    support.docker_run("build", "-q", "-t", "spec-tester-previous", str(folder))
-    with container("previous", "spec-tester-previous") as url:
+    with earlier("stage-1") as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def stage_2():
+    with earlier("stage-2") as url:
         yield url
 
 

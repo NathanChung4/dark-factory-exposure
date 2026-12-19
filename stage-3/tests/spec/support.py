@@ -79,9 +79,11 @@ class Service:
         return self.send("POST", "/_test/reset", body=body)
 
     # A package is a name, sent without an ecosystem and so in `plain`, or (ecosystem, name).
-    def release(self, package, version, day=0, key=None):
-        return self.post("/releases", FEED, {**named(package), "version": version, "day": day},
-                         key)
+    def release(self, package, version, day=0, key=None, requires=None):
+        """`requires`: [(name, introduced, fixed)], or None to send no such member."""
+        more = {} if requires is None else {"requires": needs(*requires)}
+        return self.post("/releases", FEED, {**named(package), "version": version, "day": day,
+                                             **more}, key)
 
     def yank(self, package, version, day=0, key=None):
         return self.post("/yanks", FEED, {**named(package), "version": version, "day": day}, key)
@@ -113,11 +115,12 @@ class Service:
         return self.post("/tokens", OPS, {**who, "token": token, "day": day}, key)
 
     # Reads.
-    def summary(self):
-        return ok(self.get("/summary", OPS))
+    def summary(self, **params):
+        return ok(self.get("/summary", OPS, **params))
 
-    def deployment(self, deployment_id, token=OPS):
-        return ok(self.get(f"/deployments/{segment(deployment_id)}", token))["deployment"]
+    def deployment(self, deployment_id, token=OPS, **params):
+        return ok(self.get(f"/deployments/{segment(deployment_id)}", token, **params))[
+            "deployment"]
 
     def exposures(self, token=OPS, limit=500, **params):
         """Every open exposure the token sees, page by page."""
@@ -193,6 +196,12 @@ def recorded(running):
     """The `packages` of a deployment's record: always with the ecosystem, and in order."""
     rows = [{"ecosystem": "plain", **row} for row in packages(running)]
     return sorted(rows, key=lambda row: (row["ecosystem"], row["package"]))
+
+
+def needs(*requires):
+    """A release's `requires`, of (name, introduced, fixed) each."""
+    return [{"package": name, "range": {"introduced": low, "fixed": high}}
+            for name, low, high in requires]
 
 
 def ranges_of(pairs):

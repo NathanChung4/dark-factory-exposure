@@ -39,9 +39,16 @@ def full():
     model = Model(body)
     scans = 0
 
+    number = {name: n for n, name in enumerate(NAMES)}
+
     def release(name, n, day):
-        ok(svc.release(name, text(name, n), day), 201)
-        model.release(name, text(name, n), day)
+        """Three in four packages require up to three less numbered ones of their ecosystem,
+        and every fourth of their releases moves the lower end of the range up."""
+        mine = number[name]
+        requires = [(f"lib{mine - 4 * step}", text(name, n // 4 * 4) if n >= 12 else None, None)
+                    for step in (1, 2, 5) if mine % 16 > 3 and mine >= 4 * step]
+        ok(svc.release(name, text(name, n), day, requires=requires), 201)
+        model.release(name, text(name, n), day, requires)
 
     for name in NAMES:
         for n in range(12):
@@ -106,6 +113,7 @@ def test_full_volume(full):
     svc, model = full
     assert sum(map(len, model.releases.values())) == 3000 and len(model.advisories) == 600
     assert svc.exposures() == model.exposures()
+    assert sum(len(e["via"]) > 1 for e in model.exposures()) > 1000
     for e in ECOSYSTEMS:
         assert svc.exposures(ecosystem=e) == [x for x in model.exposures() if x["ecosystem"] == e]
     like(svc.summary(), model.summary())
@@ -118,7 +126,7 @@ def test_fifty_in_flight_at_full_volume(full):
 
     def call(n):
         d, team = DEPLOYMENTS[n % 300], TEAMS[n % 20]
-        kind = n % 7
+        kind, then = n % 10, n * 7 % 180
         if kind == 0:
             return lambda: ok(svc.summary() and svc.get("/exposures", OPS, limit=500))
         if kind == 1:
@@ -131,6 +139,15 @@ def test_fifty_in_flight_at_full_volume(full):
             return lambda: ok(svc.change(d, day, criticality=model.deployments[d]["criticality"]))
         if kind == 5:
             return lambda: ok(svc.get("/exposures", OPS, after=f"{d}/A5", limit=500))
+        if kind == 6:
+            return lambda: ok(svc.get("/exposures", OPS, as_of=then, limit=500))
+        if kind == 7:
+            return lambda: ok(svc.get("/exposures", team_token(team), as_of=then, limit=500,
+                                      after=f"{d}/A5"))
+        if kind == 8:
+            return lambda: ok(svc.get("/summary", OPS, as_of=then))
+        if kind == 9 and n % 20 == 9:
+            return lambda: ok(svc.get(f"/deployments/{d}", OPS, as_of=then))
         return lambda: ok(svc.get(f"/advisories/A{n % 600}", OPS))
 
     together([call(n) for n in range(2100)])
@@ -138,6 +155,16 @@ def test_fifty_in_flight_at_full_volume(full):
     plans = together([lambda: svc.plan(day + 1, 1000)] * IN_FLIGHT)
     assert sorted(p.status_code for p in plans) == [201] + [409] * (IN_FLIGHT - 1)
     model.day = day + 1
+
+
+def test_the_past_at_full_volume(full):
+    """Every part of the 180 days, also the early ones; each read within 1 s."""
+    svc, model = full
+    for day in (0, 1, 45, 90, 135, 178, 179):
+        assert svc.exposures(as_of=day) == model.exposures(day), day
+        like(svc.summary(as_of=day), model.summary(day))
+        for d in DEPLOYMENTS[::50]:
+            like(svc.deployment(d, as_of=day), model.record(d, day))
 
 
 def test_export_and_import_at_full_volume(full):
@@ -161,6 +188,8 @@ def test_export_and_import_at_full_volume(full):
                   f"import {time.perf_counter() - began:.3f} s")
     assert svc.exposures() == model.exposures()
     assert stored() == first
+    for day in (0, 90, 178):
+        assert svc.exposures(as_of=day) == model.exposures(day)
 
 
 def test_restart_at_full_volume(full):

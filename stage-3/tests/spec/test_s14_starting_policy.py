@@ -4,7 +4,7 @@ Every quarter score is measured against this policy."""
 import pytest
 
 import starting_policy
-from model import Play
+from model import Both, Play
 from support import Service, deployment, fleet, ok
 from versions import CRANE, HERON, WREN
 
@@ -21,16 +21,16 @@ def start(starting):
 @pytest.mark.parametrize("seed", range(100, 110))
 def test_random_fleets(start, seed):
     """40 days of 25 deployments; few slots, so the ranking decides what is planned."""
-    full = []
+    full, several = [], []
 
     def judge(model, plan):
-        want = starting_policy.plan(plan["day"], plan["slots"], model.deployments, model.releases,
-                                    model.yanked, model.advisories, model.open)
-        assert starting_policy.upgrades_of(plan) == want
-        full.append(model.slots(want) == plan["slots"] > 0)
+        ups = starting_policy.check(model, plan)
+        full.append(model.slots(ups) == plan["slots"] > 0)
+        several.append(max((len(s) for s in starting_policy.SETS), default=0))
 
     Play(start, seed, count=25, slots=(0, 1, 2, 3, 5, 8, 1000), judge=judge).play(40, False)
     assert sum(full) >= 10, "the slots hardly ever ran out: the ranking was not tested"
+    assert max(several) >= 2, "no set was ever needed"
 
 
 def planned(svc, day, slots):
@@ -147,3 +147,86 @@ def test_the_oldest_in_the_ecosystems_order(start):
     ok(start.advise("A1", p, [(None, "1.1.0")]), 201)
     ok(start.scan("d1", {p: "1.0.0"}))
     assert planned(start, 0, 1) == [("d1", p, "1.2.0-rc.1")]
+
+
+# --- stage 3 -----------------------------------------------------------------------------
+
+def two_steps(svc, **about):
+    """libz 1 is exposed; api holds it below 2, and api 2 needs it at 2 or newer."""
+    both = Both(svc, [deployment("d1", **about), deployment("d2", criticality=1)])
+    libz, api = (HERON, "libz"), (HERON, "api")
+    for version in ("1", "2", "3"):
+        both.release(libz, version)
+    both.release(api, "1", ("libz", None, "2"))
+    both.release(api, "2", ("libz", "2", None))
+    both.advise("A1", libz, [(None, "2")])
+    return both, libz, api
+
+
+def test_a_set_only_when_a_walk_adds_nothing(start):
+    """d1's set weighs more than d2's single upgrade, which is added first all the same and
+    takes the slot for libz 2. The set then needs one more slot."""
+    both, libz, api = two_steps(start, criticality=5)
+    both.scan("d1", {libz: "1", api: "1"})
+    both.scan("d2", {libz: "1"})
+    assert both.plan(1) == {("d2", "libz"): "2"}
+    starting_policy.check(both.model, both.last)
+    got = both.plan(2)
+    assert got["d2", "libz"] == "2" and len(got) == 3 and got["d1", "api"] == "2"
+    starting_policy.check(both.model, both.last)
+
+
+def test_the_oldest_version_that_rule_3_allows(start):
+    """job holds libz from 3 on: libz goes to 3, not to 2, in one step."""
+    both, libz, _ = two_steps(start)
+    job = (HERON, "job")
+    both.release(job, "1", ("libz", "3", None))
+    both.scan("d1", {libz: "1", job: "1"})
+    assert both.plan(5) == {("d1", "libz"): "3"}
+
+
+def test_an_upgrade_makes_room_for_an_earlier_one(start):
+    """The second walk: A1 (heavier) cannot close before A2 has moved api."""
+    both, libz, api = two_steps(start)
+    both.release(api, "1.5", ("libz", None, None))
+    both.advise("A0", api, [(None, "1.5")], 10)
+    both.scan("d1", {libz: "1", api: "1"})
+    assert both.plan(5) == {("d1", "api"): "1.5", ("d1", "libz"): "2"}
+    starting_policy.check(both.model, both.last)
+
+
+def test_the_fewest_upgrades(start):
+    """Moving api to 2 needs two more upgrades, moving it to 3 needs none."""
+    both, libz, api = two_steps(start)
+    job = (HERON, "job")
+    both.release(api, "3", ("libz", "3", None))
+    both.release(job, "1", ("libz", None, "2"), ("api", None, "3"))
+    both.release(job, "2", ("api", "2", "3"))
+    both.scan("d1", {libz: "1", api: "1", job: "1"})
+    ups = both.plan(5)
+    assert len(ups) == 3
+    starting_policy.check(both.model, both.last)
+    both.release((HERON, "job"), "3")
+    both.scan("d1", {libz: "1", api: "1", job: "3"})
+    assert len(both.plan(5)) == 2
+    starting_policy.check(both.model, both.last)
+
+
+def test_the_heaviest_set_first(start):
+    """Two sets, slots for one."""
+    both, libz, api = two_steps(start, criticality=2)
+    for d in ("d1", "d2"):
+        both.scan(d, {libz: "1", api: "1"})
+    libq, apq = ((CRANE, n) for n in ("libq", "apq"))
+    for version in ("1", "2"):
+        both.release(libq, version)
+    both.release(apq, "1", ("libq", None, "2"))
+    both.release(apq, "2", ("libq", "2", None))
+    both.advise("A0", libq, [(None, "2")])
+    both.scan("d1", {libz: "1", api: "1"})
+    both.scan("d2", {libq: "1", apq: "1"})
+    assert {d for d, _ in both.plan(3)} == {"d1"}
+    starting_policy.check(both.model, both.last)
+    both.change("d2", criticality=4)
+    assert {d for d, _ in both.plan(3)} == {"d2"}
+    starting_policy.check(both.model, both.last)

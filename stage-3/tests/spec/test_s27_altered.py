@@ -10,7 +10,7 @@ import pytest
 from support import (FEED, OPS, SCANNER, Service, deployment, fleet, kill_and_start, ok,
                      refused, team_token, together)
 
-NAMES = {"ecosystem", "yanks", "freezes", "yanked_day", "from", "until", "unknown"}
+NAMES = {"requires", "via", "range", "as_of", "ecosystem", "yanks", "freezes", "yanked_day", "from", "until", "unknown"}
 
 
 class Pairs(list):
@@ -164,7 +164,11 @@ def small_fleet(svc, stage):
     ok(svc.scan("d1", {"liba": "1.0.0"}))
     ok(svc.scan("d2", {}))
     ok(svc.plan(0, 0), 201)
-    if stage == 2:
+    if stage == 3:
+        ok(svc.release("client", "1.0.0", requires=[("liba", None, "2.0.0"),
+                                                    ("ghost", "0.0.0", None)]), 201)
+        ok(svc.scan("d1", {"liba": "1.0.0", "client": "1.0.0"}))
+    if stage >= 2:
         ok(svc.release(("wren", "liba"), "1.0.0+b"), 201)
         ok(svc.yank("liba", "1.0.0"))
         ok(svc.freeze("d1", 0, 0), 201)
@@ -174,19 +178,34 @@ def small_fleet(svc, stage):
     ok(svc.new_token("team-2", team_id="t2"))
     refused(svc.post("/plans", OPS, {"day": 0, "slots": 1}), 409, "already_planned")
     ok(svc.post("/releases", "feed-2", {"package": "liba", "version": "3.0.0", "day": 1}), 201)
+    if stage == 3:                          # a past worth keeping: every kind of change on day 1
+        ok(svc.change("d1", 1, criticality=3, windows=[5]))
+        ok(svc.scan("d1", {"liba": "2.0.0"}, 1))
+        ok(svc.scan("d2", {"liba": "1.0.0"}, 1))
+        ok(svc.scan("d1", {"liba": "1.0.0"}, 2))
+
+
+DOCUMENTS = [f"stage {n}{more}" for n in (3, 2, 1) for more in ("", ", fresh")] + [
+    "stage 3, from 2"]
 
 
 @pytest.fixture(scope="module")
-def documents(stage_1):
-    """By name: a small fleet and a fresh service, of this stage and of stage 1."""
+def documents(stage_1, stage_2):
+    """By name: a small fleet and a fresh service, of this stage and the two before, and the
+    stage 2 fleet after its import and one more day here."""
     found = {}
-    for stage, address in ((2, None), (1, stage_1)):
+    for stage, address in ((3, None), (2, stage_2), (1, stage_1)):
         svc = Service(address) if address else Service()
         small_fleet(svc, stage)
         found[f"stage {stage}"] = ok(svc.get("/_test/export"))
         ok(svc.reset(fleet()), 204)
         found[f"stage {stage}, fresh"] = ok(svc.get("/_test/export"))
         svc.close()
+    svc = Service()
+    ok(svc.send("POST", "/_test/import", body=found["stage 2"]), 204)
+    ok(svc.change("d1", 2, criticality=4))
+    found["stage 3, from 2"] = ok(svc.get("/_test/export"))
+    svc.close()
     return found
 
 
@@ -234,7 +253,7 @@ def taken(svc, texts):
 
 
 @pytest.mark.parametrize("kind", KINDS, ids=lambda k: k.__name__)
-@pytest.mark.parametrize("name", ["stage 2", "stage 2, fresh", "stage 1", "stage 1, fresh"])
+@pytest.mark.parametrize("name", DOCUMENTS)
 def test_every_edit_is_refused(svc, here, documents, name, kind):
     document, seen = documents[name], members(documents)
     edits = [(f"{'/'.join(map(str, path)) or 'document'} {what}", write(put(document, path, new)))
@@ -302,7 +321,7 @@ def escaped(text):
     return "".join(out)
 
 
-@pytest.mark.parametrize("name", ["stage 2", "stage 2, fresh", "stage 1", "stage 1, fresh"])
+@pytest.mark.parametrize("name", DOCUMENTS)
 def test_the_same_document_written_anew(svc, documents, name):
     """Another order of members, other spaces and other escapes say the same: D8."""
     document = documents[name]

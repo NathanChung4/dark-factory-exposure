@@ -34,9 +34,25 @@ def not_integer(low, high=None):
 
 
 R1 = {"introduced": "1.0.0", "fixed": "2.0.0"}
+NEED = {"package": "libz", "range": R1}
 FIELDS = {
     "releases": {"ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME, "version": NOT_VERSION,
-                 "day": not_integer(0)},
+                 "day": not_integer(0),
+                 "requires": [None, 1, "x", True, {}, [None], ["libz"], [[]], [{}]]          # D24
+                 + [[edit] for edit in (
+                     {"package": "libz"}, {"range": R1}, {**NEED, "extra": 1},
+                     {**NEED, "ecosystem": "plain"}, {**NEED, "Package": "libz"},
+                     {**NEED, "range": None}, {**NEED, "range": []}, {**NEED, "range": [R1]},
+                     {**NEED, "range": "1.0.0"}, {**NEED, "range": {}},
+                     {**NEED, "range": {"introduced": "1.0.0"}},
+                     {**NEED, "range": {"fixed": "1.0.0"}}, {**NEED, "range": {**R1, "extra": 1}},
+                     {**NEED, "range": {"introduced": "1.0.0", "fixed": "1.0.0"}},
+                     {**NEED, "range": {"introduced": "1.10.0", "fixed": "1.9.0"}})]
+                 + [[{**NEED, "package": n}] for n in [*NOT_NAME, "new"]]
+                 + [[NEED, NEED], [NEED, {**NEED, "range": {**R1, "fixed": None}}]]
+                 + [[{**NEED, "package": f"lib{n}"} for n in range(11)]]
+                 + [[{**NEED, "range": {**R1, end: v}}] for end in R1
+                    for v in NOT_VERSION if v is not None]},
     "advisories": {
         "advisory_id": NOT_ID, "ecosystem": NOT_ECOSYSTEM, "package": NOT_NAME,
         "severity": not_integer(0, 100),
@@ -69,8 +85,8 @@ FIELDS = {
     "freezes": {"deployment_id": NOT_ID, "day": not_integer(0),
                 "from": not_integer(5), "until": not_integer(50)},       # D16: below day or from
 }
-OPTIONAL = {("releases", "ecosystem"), ("advisories", "ecosystem"), ("yanks", "ecosystem"),
-            ("changes", "criticality"), ("changes", "windows")}
+OPTIONAL = {("releases", "ecosystem"), ("releases", "requires"), ("advisories", "ecosystem"),
+            ("yanks", "ecosystem"), ("changes", "criticality"), ("changes", "windows")}
 
 
 def field_cases():
