@@ -2,15 +2,16 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
 	"testing"
 )
 
-// testdata holds an export taken from a stage-1 container, and what that service
-// answered to the requests that made it.
-type stage1 struct {
+// testdata holds exports taken from stage-1 and stage-2 containers, and what each
+// service answered to the requests that made it.
+type recording struct {
 	Calls []struct {
 		Path, Token, Key, Body, Response string
 		Status                           int
@@ -18,13 +19,13 @@ type stage1 struct {
 	Reads []struct{ Path, Token, Response string }
 }
 
-func load(t *testing.T) (document string, answers stage1) {
+func load(t *testing.T, stage string) (document string, answers recording) {
 	t.Helper()
-	exported, err := os.ReadFile("testdata/stage1-export.json")
+	exported, err := os.ReadFile("testdata/" + stage + "-export.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	recorded, err := os.ReadFile("testdata/stage1-answers.json")
+	recorded, err := os.ReadFile("testdata/" + stage + "-answers.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func plain(t *testing.T, text string) any {
 }
 
 func TestImportOfStage1(t *testing.T) {
-	document, answers := load(t)
+	document, answers := load(t, "stage1")
 	s := start(t)
 	s.expect(204, "POST", "/_test/import", "", "", document)
 
@@ -130,7 +131,7 @@ func TestImportOfStage1(t *testing.T) {
 }
 
 func TestAlteredStage1DocumentIsRefused(t *testing.T) {
-	document, _ := load(t)
+	document, _ := load(t, "stage1")
 	s := start(t)
 	for _, altered := range []string{
 		strings.Replace(document, `"criticality":5`, `"criticality":4`, 1),
@@ -138,6 +139,89 @@ func TestAlteredStage1DocumentIsRefused(t *testing.T) {
 		strings.Replace(document, `"status":409`, `"status":201`, 1),
 		strings.Replace(document, `"day":`, `"freezes":[{"from":1,"until":2}],"day":`, 1),
 		document[:len(document)/2],
+	} {
+		if altered == document {
+			t.Fatal("alteration did not apply")
+		}
+		s.refused(422, "validation_failed", "POST", "/_test/import", "", "", altered)
+	}
+}
+
+// withoutVia parses an answer and removes each "via", which is all that stage 3
+// adds to an answer stage 2 gave.
+func withoutVia(t *testing.T, text string) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := value.(map[string]any); ok {
+		exposures, _ := answer["exposures"].([]any)
+		for _, e := range exposures {
+			delete(e.(map[string]any), "via")
+		}
+	}
+	return value
+}
+
+func TestImportOfStage2(t *testing.T) {
+	document, answers := load(t, "stage2")
+	s := start(t)
+	s.expect(204, "POST", "/_test/import", "", "", document)
+
+	// The past can be read from the last day the document records.
+	const last = 9
+	check := func(s *service, suffix string) {
+		t.Helper()
+		for _, read := range answers.Reads {
+			path := read.Path
+			if suffix != "" {
+				if strings.HasPrefix(path, "/advisories") {
+					continue
+				}
+				path += suffix
+			}
+			want := withoutVia(t, read.Response)
+			if got := s.get(200, path, read.Token); !reflect.DeepEqual(withoutVia(t, got), want) {
+				t.Errorf("%s answers %s, stage 2 said %s", path, got, read.Response)
+			}
+		}
+		s.refused(422, "validation_failed", "GET", "/summary?as_of=8", "ops", "", "")
+		for _, call := range answers.Calls {
+			token := map[string]string{"feed": "feed-2"}[call.Token]
+			if token == "" {
+				token = call.Token
+			}
+			status, got := s.call("POST", call.Path, token, call.Key, call.Body)
+			if status != call.Status || got != call.Response {
+				t.Errorf("%s key %s answers %d %s, stage 2 said %d %s", call.Path, call.Key, status, got, call.Status, call.Response)
+			}
+		}
+	}
+	check(s, "")
+	check(s, fmt.Sprint("?as_of=", last))
+
+	// Later days do not change what the import's last day looked like, also
+	// after a restart, and after moving the state on once more.
+	s.post(200, "/deployments/d1/scans", "scan", `{"day":15,"packages":[]}`)
+	s.post(200, "/deployments/d3/changes", "ops", `{"day":15,"criticality":5,"windows":[6]}`)
+	check(s, fmt.Sprint("?as_of=", last))
+	s.restart()
+	check(s, fmt.Sprint("?as_of=", last))
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", s.get(200, "/_test/export", ""))
+	check(other, fmt.Sprint("?as_of=", last))
+}
+
+func TestAlteredStage2DocumentIsRefused(t *testing.T) {
+	document, _ := load(t, "stage2")
+	s := start(t)
+	for _, altered := range []string{
+		strings.Replace(document, `"criticality":5`, `"criticality":4`, 1),
+		strings.Replace(document, `"day":`, `"since":3,"day":`, 1),
+		strings.Replace(document, `"day":`, `"lists":[],"day":`, 1),
+		strings.Replace(document, `"exposures":`, `"history":"","exposures":`, 1),
+		strings.Replace(document, `"format":"exposure-state-2"`, `"format":"exposure-state-3"`, 1),
 	} {
 		if altered == document {
 			t.Fatal("alteration did not apply")
