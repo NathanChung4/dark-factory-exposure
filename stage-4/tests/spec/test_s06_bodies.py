@@ -16,6 +16,11 @@ BODIES = {
     "plans": ("/plans", OPS, {"day": 5, "slots": 3}, 201),
     "yanks": ("/yanks", FEED, {"package": "libz", "version": "1.0.0", "day": 5}, 200),
     "freezes": ("/freezes", OPS, {"deployment_id": "d1", "from": 50, "until": 60, "day": 5}, 201),
+    "acceptances": ("/acceptances", OPS, {"deployment_id": "d3", "advisory_id": "A1", "until": 60,
+                                          "day": 5}, 201),
+    "amendments": ("/advisories/A1/amendments", FEED, {
+        "day": 5, "ranges": ranges_of([("1.0.0", "2.0.0")]), "severity": 60}, 200),
+    "withdrawal": ("/advisories/A1/withdrawal", FEED, {"day": 5}, 200),
 }
 NOT_STRING = [None, 1, True, [], {}]
 NOT_VERSION = NOT_STRING + ["", "1", "1.0", "1.0.0.0", "01.0.0", "1.00.0", "1.0.00", "v1.0.0",
@@ -63,7 +68,7 @@ FIELDS = {
                    [{"introduced": "1.10.0", "fixed": "1.9.0"}], [R1, {**R1, "fixed": "0.1.0"}]]
                   + [[{**R1, "introduced": v}] for v in NOT_VERSION if v is not None]
                   + [[{**R1, "fixed": v}] for v in NOT_VERSION if v is not None]},
-    "exploited": {"day": not_integer(0)},
+    "exploited": {"day": not_integer(0), "since": not_integer(0, 5)},                  # D40
     "scans": {
         "day": not_integer(0),
         "packages": [None, 1, "x", {}, [None], ["libz"], [[]], [{}], [{"package": "libz"}],
@@ -84,9 +89,14 @@ FIELDS = {
               "day": not_integer(0)},
     "freezes": {"deployment_id": NOT_ID, "day": not_integer(0),
                 "from": not_integer(5), "until": not_integer(50)},       # D16: below day or from
+    "acceptances": {"deployment_id": NOT_ID, "advisory_id": NOT_ID, "day": not_integer(0),
+                    "until": not_integer(5)},                                       # D46
+    "withdrawal": {"day": not_integer(0)},
 }
+FIELDS["amendments"] = {f: FIELDS["advisories"][f] for f in ("day", "severity", "ranges")}
 OPTIONAL = {("releases", "ecosystem"), ("releases", "requires"), ("advisories", "ecosystem"),
-            ("yanks", "ecosystem"), ("changes", "criticality"), ("changes", "windows")}
+            ("yanks", "ecosystem"), ("changes", "criticality"), ("changes", "windows"),
+            ("exploited", "since"), ("amendments", "severity"), ("amendments", "ranges")}
 
 
 def field_cases():
@@ -97,9 +107,10 @@ def field_cases():
 
 @pytest.fixture
 def ready(svc):
-    """libz 1.0.0 released and A1 published on day 2; d1 has no scan."""
+    """libz 1.0.0 released and A1 published on day 2, open on d3; d1 has no scan."""
     ok(svc.release("libz", "1.0.0", 2), 201)
     ok(svc.advise("A1", day=2), 201)
+    ok(svc.scan("d3", {"libz": "1.0.0"}, 2))
     return svc
 
 
@@ -234,8 +245,9 @@ def test_changes(svc):
 
 # --- §3: days ----------------------------------------------------------------------------
 
-@pytest.mark.parametrize("name", BODIES)
+@pytest.mark.parametrize("name", [name for name in BODIES if name != "scans"])
 def test_days_never_go_back(ready, name):
+    """Scans may be late since stage 4: test_s42_late_scans has their bound."""
     path, token, good, status = BODIES[name]
     ok(ready.release("other", "1.0.0", 5), 201)
     before = everything(ready)

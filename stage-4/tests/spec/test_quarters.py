@@ -1,4 +1,4 @@
-"""Whole quarters of every profile, played by the event's stage 3 simulator.
+"""Whole quarters of every profile, played by the event's stage 4 simulator.
 
 The simulator checks rules 3 and 4, the 1 s limit and the list of exposures every day;
 `audit` compares every record at the end. Any difference is a `WorldError`, worth 0."""
@@ -18,9 +18,10 @@ KICKOFF = pathlib.Path(os.environ.get(
 sys.path.insert(0, str(KICKOFF / "challenges/exposure/test"))
 
 import held  # noqa: E402
-import world_3 as sim  # noqa: E402
+import world_4 as sim  # noqa: E402
 
-SEEDS = {"standard": (801, 802), "shared": (811, 812), "staggered": (821, 822)}
+SEEDS = {"standard": (801, 802), "shared": (811, 812), "staggered": (821, 822),
+         "interrupted": (831, 832)}
 
 
 def play(quarter, url, world=sim.World):
@@ -39,12 +40,21 @@ def key(text):
     return tuple(text.split("/"))
 
 
+class Told(Model):
+    """The model of what the world says, with the open exposures it gives."""
+    showing = {}
+
+    @property
+    def open(self):
+        return self.showing
+
+
 class Starting(sim.World):
     """Also holds each plan to the starting policy written from the text."""
     mine = False        # carry out this file's own plan instead, where several are allowed
 
     def __init__(self, *args):
-        self.model = Model({"deployments": []})
+        self.model = Told({"deployments": []})
         super().__init__(*args)
 
     def fleet(self):
@@ -62,7 +72,9 @@ class Starting(sim.World):
                         if any(versions.same(key(p)[0], v, y) for y in gone)}
         model.advisories = {a: {**about, "package": (about["ecosystem"], about["package"])}
                             for a, about in self.advisories.items()}
-        model.open = {(d, a): e["opened_day"] for d, a, e in self.pairs()}
+        model.showing = {(d, a): e["opened_day"] for d, a, e in self.pairs()}
+        model.acceptances = {pair: [(0, a["from"], a["until"]) for a in made]
+                             for pair, made in self.acceptances.items()}
         return model
 
     def send(self, path, *args):

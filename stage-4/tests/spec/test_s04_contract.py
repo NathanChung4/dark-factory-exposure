@@ -24,36 +24,42 @@ def test_unknown_route_and_method(svc):      # D7
 GETS = {"/deployments/d1": {T1, OPS}, "/exposures": {T1, T2, OPS}, "/advisories/A1": {OPS},
         "/summary": {OPS}}
 POSTS = {
-    "/releases": (FEED, {"package": "new", "version": "1.0.0", "day": 10}),
-    "/advisories": (FEED, advisory("A7", day=10)),
-    "/advisories/A1/exploited": (FEED, {"day": 10}),
-    "/deployments/d1/scans": (SCANNER, {"day": 10, "packages": []}),
-    "/deployments/d1/changes": (OPS, {"day": 10, "criticality": 2}),
-    "/tokens": (OPS, {"role": "feed", "token": "fresh", "day": 10}),
-    "/plans": (OPS, {"day": 10, "slots": 1}),
-    "/yanks": (FEED, {"package": "libz", "version": "1.0.0", "day": 10}),
-    "/freezes": (OPS, {"deployment_id": "d1", "from": 10, "until": 11, "day": 10}),
+    "/releases": (FEED, {"package": "new", "version": "1.0.0", "day": 30}),
+    "/advisories": (FEED, advisory("A7", day=30)),
+    "/advisories/A1/exploited": (FEED, {"day": 30}),
+    "/deployments/d1/scans": (SCANNER, {"day": 30, "packages": []}),
+    "/deployments/d1/changes": (OPS, {"day": 30, "criticality": 2}),
+    "/tokens": (OPS, {"role": "feed", "token": "fresh", "day": 30}),
+    "/plans": (OPS, {"day": 30, "slots": 1}),
+    "/yanks": (FEED, {"package": "libz", "version": "1.0.0", "day": 30}),
+    "/freezes": (OPS, {"deployment_id": "d1", "from": 30, "until": 31, "day": 30}),
+    "/advisories/A1/amendments": (FEED, {"day": 30, "severity": 1}),
+    "/advisories/A1/withdrawal": (FEED, {"day": 30}),
+    "/acceptances": (OPS, {"deployment_id": "d1", "advisory_id": "A1", "until": 30, "day": 30}),
 }
 EVERYONE = {FEED, SCANNER, OPS, T1, T2}
 
 
 @pytest.fixture
 def settled(svc):
-    """Highest day 10; libz 1.0.0 released; A1 open on d1; A2 flagged; days 9 and 10 planned."""
+    """Highest day 30; libz 1.0.0 released; A1 open on d1; A2 flagged; A3 withdrawn; days 29
+    and 30 planned."""
     ok(svc.release("libz", "1.0.0", 0), 201)
     ok(svc.release("gone", "1.0.0", 0), 201)
     ok(svc.yank("gone", "1.0.0", 0))
     ok(svc.advise("A1", day=1), 201)
     ok(svc.advise("A2", day=1), 201)
+    ok(svc.advise("A3", day=1), 201)
     ok(svc.flag("A2", 2))
+    ok(svc.withdraw("A3", 2))
     ok(svc.scan("d1", {"libz": "1.0.0"}, 3))
-    ok(svc.plan(9, 1), 201)
-    ok(svc.plan(10, 1), 201)
+    ok(svc.plan(29, 1), 201)
+    ok(svc.plan(30, 1), 201)
     return svc
 
 
 def everything(svc):
-    return svc.snapshot(("d1", "d2", "d3"), ("A1", "A2"))
+    return svc.snapshot(("d1", "d2", "d3"), ("A1", "A2", "A3"))
 
 
 @pytest.mark.parametrize("path", GETS)
@@ -76,7 +82,7 @@ def test_writes_by_caller(settled, path):
     before = everything(settled)
     refused(settled.post(path, None, body), 401, "unauthenticated")
     refused(settled.post(path, "nobody", body), 401, "unauthenticated")
-    also = {T1, T2} if path == "/freezes" else set()          # T2 gets a 404: see stage 2
+    also = {T1, T2} if path in ("/freezes", "/acceptances") else set()      # T2 gets a 404
     for token in sorted(EVERYONE - {allowed} - also):
         refused(settled.post(path, token, body), 403, "forbidden")
     assert everything(settled) == before
@@ -117,33 +123,50 @@ ANSWERS = {"token": (401, "unauthenticated"), "caller": (403, "forbidden"),
            "key": (409, "idempotency_key_reuse"), "stale": (409, "stale_time")}
 # endpoint: caller, path, path with an unknown id, good body, what makes it hit the state, answer
 ENDPOINTS = {
-    "releases": (FEED, "/releases", None, {"package": "new", "version": "1.0.0", "day": 10},
+    "releases": (FEED, "/releases", None, {"package": "new", "version": "1.0.0", "day": 30},
                  {"package": "libz"}, (409, "already_released")),
-    "advisories": (FEED, "/advisories", None, advisory("A7", day=10),
+    "advisories": (FEED, "/advisories", None, advisory("A7", day=30),
                    {"advisory_id": "A1"}, (409, "already_exists")),
-    "exploited": (FEED, "/advisories/A1/exploited", "/advisories/nope/exploited", {"day": 10},
+    "exploited": (FEED, "/advisories/A1/exploited", "/advisories/nope/exploited", {"day": 30},
                   "/advisories/A2/exploited", (409, "already_exploited")),
     "scans": (SCANNER, "/deployments/d2/scans", "/deployments/nope/scans",
-              {"day": 10, "packages": []},
+              {"day": 30, "packages": []},
               {"packages": [{"package": "libz", "version": "9.9.9"}]}, (409, "unknown_release")),
     "changes": (OPS, "/deployments/d2/changes", "/deployments/nope/changes",
-                {"day": 10, "criticality": 1}, None, None),
-    "tokens-team": (OPS, "/tokens", None, {"team_id": "t1", "token": "fresh", "day": 10},
+                {"day": 30, "criticality": 1}, None, None),
+    "tokens-team": (OPS, "/tokens", None, {"team_id": "t1", "token": "fresh", "day": 30},
                     {"team_id": "nope"}, (404, "not_found")),
-    "tokens-taken": (OPS, "/tokens", None, {"role": "feed", "token": "fresh", "day": 10},
+    "tokens-taken": (OPS, "/tokens", None, {"role": "feed", "token": "fresh", "day": 30},
                      {"token": SCANNER}, (409, "token_taken")),
-    "plans": (OPS, "/plans", None, {"day": 11, "slots": 1}, {"day": 10},
+    "plans": (OPS, "/plans", None, {"day": 31, "slots": 1}, {"day": 30},
               (409, "already_planned")),
-    "yanks-unknown": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 10},
+    "yanks-unknown": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 30},
                       {"version": "1.0.1"}, (409, "unknown_release")),
-    "yanks-again": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 10},
+    "yanks-again": (FEED, "/yanks", None, {"package": "libz", "version": "1.0.0", "day": 30},
                     {"package": "gone"}, (409, "already_yanked")),
     "freezes": (OPS, "/freezes", None,
-                {"deployment_id": "d1", "from": 10, "until": 11, "day": 10},
+                {"deployment_id": "d1", "from": 30, "until": 31, "day": 30},
                 {"deployment_id": "nope"}, (404, "not_found")),                  # D16
     "freezes-team": (T1, "/freezes", None,
-                     {"deployment_id": "d1", "from": 10, "until": 11, "day": 10},
+                     {"deployment_id": "d1", "from": 30, "until": 31, "day": 30},
                      {"deployment_id": "d2"}, (404, "not_found")),
+    "exploited-withdrawn": (FEED, "/advisories/A1/exploited", "/advisories/nope/exploited",
+                            {"day": 30}, "/advisories/A3/exploited", (409, "withdrawn")),
+    "exploited-early": (FEED, "/advisories/A1/exploited", "/advisories/nope/exploited",
+                        {"day": 30, "since": 4}, {"since": 0}, (409, "before_publication")),
+    "amendments": (FEED, "/advisories/A1/amendments", "/advisories/nope/amendments",
+                   {"day": 30, "severity": 1}, "/advisories/A3/amendments", (409, "withdrawn")),
+    "withdrawal": (FEED, "/advisories/A1/withdrawal", "/advisories/nope/withdrawal",
+                   {"day": 30}, "/advisories/A3/withdrawal", (409, "withdrawn")),
+    "acceptances": (OPS, "/acceptances", None, {"deployment_id": "d1", "advisory_id": "A1",
+                                                "until": 40, "day": 30},
+                    {"deployment_id": "nope", "advisory_id": "nope"}, (404, "not_found")),
+    "acceptances-team": (T1, "/acceptances", None, {"deployment_id": "d1", "advisory_id": "A1",
+                                                    "until": 40, "day": 30},
+                         {"deployment_id": "d2"}, (404, "not_found")),                  # D46
+    "acceptances-open": (T1, "/acceptances", None, {"deployment_id": "d1", "advisory_id": "A1",
+                                                    "until": 40, "day": 30},
+                         {"advisory_id": "A2", "deployment_id": "d3"}, (409, "not_exposed")),
 }
 
 
@@ -158,12 +181,12 @@ def request(name, faults, used_key):
     if "path" in faults:
         path = lost_path
     if "stale" in faults:
-        body["day"] = 9
+        body["day"] = 15 if name == "scans" else 29          # a scan may be 14 days late
     if "body" in faults:
         body["surprise"] = 1
     token = caller
     if "caller" in faults:
-        token = FEED if name.startswith("freezes") else T1
+        token = FEED if name.startswith(("freezes", "acceptances")) else T1
     if "token" in faults:
         token = "nobody"
     return path, token, body, used_key if "key" in faults else None
@@ -182,10 +205,10 @@ def cases():
 def test_first_failure_is_the_response(settled, name, faults):
     """With two faults the one §4 names first is the response, and nothing changes."""
     caller = ENDPOINTS[name][0]
-    spent = {FEED: ("/releases", {"package": "spent", "version": "1.0.0", "day": 10}),
-             SCANNER: ("/deployments/d3/scans", {"day": 10, "packages": []}),
-             OPS: ("/deployments/d3/changes", {"day": 10, "criticality": 1}),
-             T1: ("/freezes", {"deployment_id": "d3", "from": 90, "until": 90, "day": 10})}[caller]
+    spent = {FEED: ("/releases", {"package": "spent", "version": "1.0.0", "day": 30}),
+             SCANNER: ("/deployments/d3/scans", {"day": 30, "packages": []}),
+             OPS: ("/deployments/d3/changes", {"day": 30, "criticality": 1}),
+             T1: ("/freezes", {"deployment_id": "d3", "from": 90, "until": 90, "day": 30})}[caller]
     ok(settled.post(spent[0], caller, spent[1], key="spent"), 201 if caller in (FEED, T1) else 200)
     before = everything(settled)
     path, token, body, key = request(name, faults, "spent")
@@ -195,14 +218,14 @@ def test_first_failure_is_the_response(settled, name, faults):
 
 
 def test_unknown_team_comes_before_a_taken_token(settled):      # D4
-    refused(settled.new_token(FEED, 10, team_id="nope"), 404, "not_found")
+    refused(settled.new_token(FEED, 30, team_id="nope"), 404, "not_found")
 
 
 # --- §4: reset ---------------------------------------------------------------------------
 
 def test_reset_answers_204_and_replaces_everything(settled):
-    ok(settled.new_token("feed-2", 10, role="feed"))
-    ok(settled.post("/releases", "feed-2", {"package": "p", "version": "1.0.0", "day": 12},
+    ok(settled.new_token("feed-2", 30, role="feed"))
+    ok(settled.post("/releases", "feed-2", {"package": "p", "version": "1.0.0", "day": 32},
                     key="K"), 201)
     other = fleet([deployment("x1", "u1", 2, [5])], teams=("u1",))
     answer = settled.reset(other)
@@ -292,7 +315,7 @@ def test_a_bad_reset_changes_nothing(settled, body):
     before = everything(settled)
     refused(settled.send("POST", "/_test/reset", raw=json.dumps(body)), 422, "validation_failed")
     assert everything(settled) == before
-    refused(settled.release("libz", "1.0.0", 10), 409, "already_released")
+    refused(settled.release("libz", "1.0.0", 30), 409, "already_released")
 
 
 @pytest.mark.parametrize("raw", ["", "{", "nonsense", json.dumps(fleet())[:-1],

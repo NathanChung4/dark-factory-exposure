@@ -14,6 +14,7 @@ ALL = {**BODIES, "tokens": ("/tokens", OPS, {"team_id": "t1", "token": "fresh", 
 def ready(svc):
     ok(svc.release("libz", "1.0.0", 2), 201)
     ok(svc.advise("A1", day=2), 201)
+    ok(svc.scan("d3", {"libz": "1.0.0"}, 2))          # something to accept the risk of
     return svc
 
 
@@ -64,7 +65,7 @@ def test_a_repeated_scan_does_not_undo_a_later_one(ready):
     ok(ready.scan("d1", {}, 6))
     same(ready.scan("d1", {"libz": "1.0.0"}, 5, key="K"), first)
     like(ready.deployment("d1"), {"packages": [], "last_scan_day": 6})
-    assert ready.exposures() == []
+    assert ready.exposures(deployment_id="d1") == []
 
 
 def test_a_repeated_flag_and_advisory_show_the_first_answer(ready):
@@ -163,7 +164,8 @@ def test_fifty_copies_at_once(ready, name):
                                           ("advisories", "already_exists"),
                                           ("exploited", "already_exploited"),
                                           ("plans", "already_planned"), ("tokens", "token_taken"),
-                                          ("yanks", "already_yanked")])
+                                          ("yanks", "already_yanked"),
+                                          ("withdrawal", "withdrawn")])
 def test_fifty_rivals_one_wins(ready, name, refusal):
     """The same request under 50 different keys takes effect once."""
     path, token, body, status = ALL[name]
@@ -173,7 +175,7 @@ def test_fifty_rivals_one_wins(ready, name, refusal):
 
 
 def test_reads_never_see_half_a_scan(ready):
-    """d1 moves between two exposures and none; a read sees both or neither."""
+    """d1 moves between two exposures and none; a read sees both or neither. d3 has one."""
     ok(ready.release("libq", "1.0.0", 5), 201)
     ok(ready.advise("A2", "libq", day=5), 201)
     states = ({"libz": "1.0.0", "libq": "1.0.0"}, {})
@@ -187,7 +189,7 @@ def test_reads_never_see_half_a_scan(ready):
 
     results = together([write(n) if n % 2 else read for n in range(400)])
     seen = {r for r in results if isinstance(r, tuple)}
-    assert seen <= {(0, 0), (2, 2 * 3 * 50)}, seen
+    assert seen <= {(1, 50), (3, 50 + 2 * 3 * 50)}, seen
     assert {r for r in results if not isinstance(r, tuple)} == {200}
 
 

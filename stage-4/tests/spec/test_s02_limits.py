@@ -9,7 +9,7 @@ import pytest
 
 from model import Model
 from support import (FEED, IN_FLIGHT, OPS, REPORT, SCANNER, Service, advisory, deployment,
-                     kill_and_start, like, ok, team_token, together)
+                     docker, kill_and_start, like, ok, team_token, together)
 from versions import ECOSYSTEMS
 
 TEAMS = [f"t{n}" for n in range(20)]
@@ -18,6 +18,7 @@ NAMES = [(ECOSYSTEMS[n % 4], f"lib{n}") for n in range(100)]
 BROKEN = []     # what plans broke rules 3 and 4
 PLANS = []      # how long each plan took
 SCANS = {}      # what some of the scans reported: {(deployment, day): running}
+LATE = []       # how many days each late scan was late
 
 
 def text(name, n):
@@ -29,8 +30,9 @@ def text(name, n):
 @pytest.fixture(scope="module")
 def full():
     """20 teams, 300 deployments of 30 packages, 100 packages, 3,000 releases, 600 advisories
-    and 180 days, with a plan of 1,000 slots a day and a scan of every deployment a day: 54,000
-    scans, whose answers the service keeps for retries."""
+    (a third amended, 30 withdrawn) and 180 days, with a plan of 1,000 slots a day, 20,000
+    acceptances and a scan of every deployment a day: 54,000 scans, a third of them 1 to 14 days
+    late, whose answers the service keeps for retries."""
     rng = random.Random(5)
     svc = Service()
     body = {"teams": [{"team_id": t, "token": team_token(t)} for t in TEAMS],
@@ -73,11 +75,25 @@ def full():
     for name in NAMES:
         for n in range(12):
             release(name, n, 0)
-    for d in DEPLOYMENTS:
-        running = {p: text(p, rng.randint(0, 5)) for p in some_packages()}
-        ok(svc.scan(d, running, 0))
-        model.scan(d, running, 0)
+    truth = {d: {p: text(p, rng.randint(0, 5)) for p in some_packages()} for d in DEPLOYMENTS}
     later = [(name, n) for n in range(12, 30) for name in NAMES]
+    waiting = {}            # the day it is sent -> [(deployment, the day it tells of, running)]
+    revisions = {}          # day -> [(advisory, "amend" or "withdraw")]
+    always = {}             # package -> advisories on all its versions, not withdrawn
+    taken = 0
+
+    def send(reports, day):
+        """Scans of `day`, or of days before it, each with its own key."""
+        answers = together([lambda r=r: svc.scan(r[0], r[2], r[1], key=f"{r[0]} on {r[1]}")
+                            for r in reports], width=8)       # more only wait for this client
+        for answer, (d, then, running) in zip(answers, reports):
+            ok(answer)
+            model.scan(d, running, then)
+            if d in DEPLOYMENTS[::25] and then % 30 == 0:
+                SCANS[d, then] = running
+            if then < day:
+                LATE.append(day - then)
+
     for day in range(180):
         for name, n in later[day * 10:(day + 1) * 10]:
             release(name, n, day)
@@ -90,9 +106,34 @@ def full():
                             rng.randint(0, 100), rng.randint(0, 1000), day)
             ok(svc.post("/advisories", FEED, sent), 201)
             model.publish(sent)
+            if not n % 2:
+                always.setdefault(name, []).append(f"A{n}")
+            if n % 3 == 0:
+                revisions.setdefault(rng.randint(day, 179), []).append((f"A{n}", "amend"))
+            if n % 20 == 0:
+                revisions.setdefault(rng.randint(day, 179), []).append((f"A{n}", "withdraw"))
             if rng.random() < 0.15:
-                ok(svc.flag(f"A{n}", day))
-                model.flag(f"A{n}", day)
+                a = f"A{rng.randint(max(0, n - 20), n)}"
+                about = model.advisories[a]
+                if about["exploited_day"] is None and about["withdrawn_day"] is None:
+                    since = rng.randint(about["published_day"], day)
+                    ok(svc.flag(a, day, since=since))
+                    model.flag(a, day, since=since)
+        for a, what in sorted(revisions.pop(day, [])):
+            about = model.advisories[a]
+            if about["withdrawn_day"] is not None:
+                continue
+            if what == "withdraw":
+                ok(svc.withdraw(a, day))
+                model.withdraw(a, day)
+                always[about["package"]].remove(a)
+                continue
+            new = {"severity": rng.randint(0, 100)}
+            if about["ranges"][0]["fixed"]:
+                fixed = text(about["package"], 25 + rng.randint(0, 4))
+                new["ranges"] = [{**about["ranges"][0], "fixed": fixed}]
+            ok(svc.amend(a, day, **new))
+            model.amend(a, day, **new)
         if day % 3 == 0:
             gone = NAMES[day % 100], text(NAMES[day % 100], 9)
             ok(svc.yank(*gone, day))
@@ -102,33 +143,38 @@ def full():
         model.freeze(frozen, day, day + 6, day)
         plan, took = svc.timed_plan(day, 1000)
         PLANS.append(took)
-        model.day = day
-        if day % 30 == 0:
+        model.moment(day)
+        if day % 30 == 29:
             try:
                 model.check_plan(plan, day, 1000)
             except AssertionError as error:     # told apart from the limits: a check of its own
                 BROKEN.append(str(error))
-        moved = {}
+        moved = set()
         for up in plan["upgrades"]:
-            if up["deployment_id"] in moved or len(moved) < 20:
-                moved.setdefault(up["deployment_id"], {})[
-                    (up["ecosystem"], up["package"])] = up["version"]
-        for d, new in moved.items():
-            running = {**model.deployments[d]["running"], **new}
-            ok(svc.scan(d, running, day))
-            model.scan(d, running, day)
-        # The others run what they ran, so for the model nothing changes.
-        rest = [d for d in DEPLOYMENTS if d not in moved] if day else DEPLOYMENTS
-        scans += len(moved) if day else 0
-        for answer in together([lambda d=d: svc.scan(d, model.deployments[d]["running"], day,
-                                                     key=f"{d} on {day}") for d in rest],
-                               width=8):              # more only wait for this client
-            ok(answer)
-        for d in rest:
-            model.deployments[d]["last_scan_day"] = day
-        SCANS.update({(d, day): model.deployments[d]["running"] for d in rest[::25]
-                      if day % 30 == 0})
-        scans += len(rest)
+            d = up["deployment_id"]
+            if d in moved or len(moved) < 20:
+                moved.add(d)
+                truth[d] = {**truth[d], (up["ecosystem"], up["package"]): up["version"]}
+        now = waiting.pop(day, [])
+        for d in DEPLOYMENTS:
+            if 0 < day < 179 and rng.random() < 0.336:
+                waiting.setdefault(min(179, day + rng.randint(1, 14)), []).append(
+                    (d, day, truth[d]))
+            else:
+                now.append((d, day, truth[d]))
+        send(now, day)
+        scans += len(now)
+        while taken < 20_000 * (day + 1) // 180:
+            d = rng.choice(DEPLOYMENTS)
+            about = model.deployments[d]
+            open_now = [a for p in about["running"] for a in always.get(p, ())]
+            if not open_now:
+                break
+            a, until = rng.choice(open_now), day + rng.choice([0, 7, 30, 90])
+            ok(svc.accept(d, a, until, day, team_token(about["team_id"])), 201)
+            model.accept(d, a, until, day)
+            taken += 1
+    assert taken == 20_000 and 16_500 < len(LATE) < 19_500 and max(LATE) == 14
     assert scans == 54_000
     yield svc, model
     svc.close()
@@ -139,14 +185,20 @@ def test_full_volume(full):
     assert sum(map(len, model.releases.values())) == 3000 and len(model.advisories) == 600
     assert svc.exposures() == model.exposures()
     rows = model.exposures()
-    assert len(rows) > 20_000 and sum(len(e["via"]) > 1 for e in rows) > 5_000
+    assert len(rows) > 15_000 and sum(len(e["via"]) > 1 for e in rows) > 4_000
+    assert sum(e["accepted_until"] is not None for e in rows) > 2_000
+    amended = [a for a in model.advisories.values() if a["amended_day"] is not None]
+    withdrawn = [a for a in model.advisories.values() if a["withdrawn_day"] is not None]
+    assert len(amended) > 180 and len(withdrawn) == 30
+    for about in (*amended[::9], *withdrawn[::9]):
+        like(svc.advisory(about["advisory_id"]), model.advisory(about["advisory_id"]))
     for e in ECOSYSTEMS:
         assert svc.exposures(ecosystem=e) == [x for x in model.exposures() if x["ecosystem"] == e]
     like(svc.summary(), model.summary())
 
 
 def test_plans_at_full_volume(full):
-    """Rules 3 and 4 on seven of the 180 plans, and the time of them all (D33)."""
+    """Rules 3 and 4 on six of the 180 plans, and the time of them all (D33)."""
     assert full and not BROKEN, BROKEN[0][:600]
     REPORT.append(f"54,000 scans: slowest of 180 plans {max(PLANS):.3f} s")
     assert max(PLANS) <= 0.6, f"a plan took {max(PLANS):.2f} s, D33 allows 0.6 s"
@@ -159,7 +211,8 @@ def test_fifty_in_flight_at_full_volume(full):
 
     def call(n):
         d, team = DEPLOYMENTS[n % 300], TEAMS[n % 20]
-        kind, then = n % 10, n * 7 % 180
+        kind, then = n % 12, n * 7 % 180
+        known = then + (n * 11) % (180 - then)
         if kind == 0:
             return lambda: ok(svc.summary() and svc.get("/exposures", OPS, limit=500))
         if kind == 1:
@@ -179,11 +232,15 @@ def test_fifty_in_flight_at_full_volume(full):
                                       after=f"{d}/A5"))
         if kind == 8:
             return lambda: ok(svc.get("/summary", OPS, as_of=then))
-        if kind == 9 and n % 20 == 9:
+        if kind == 9:
+            return lambda: ok(svc.get("/exposures", OPS, as_of=then, known=known, limit=500))
+        if kind == 10:
+            return lambda: ok(svc.get("/summary", OPS, as_of=then, known=known))
+        if n % 24 == 11:
             return lambda: ok(svc.get(f"/deployments/{d}", OPS, as_of=then))
         return lambda: ok(svc.get(f"/advisories/A{n % 600}", OPS))
 
-    together([call(n) for n in range(2100)])
+    together([call(n) for n in range(2520)])
     assert svc.summary() == start                      # the writes repeated what was there
     plans = together([lambda: svc.plan(day + 1, 1000)] * IN_FLIGHT)
     assert sorted(p.status_code for p in plans) == [201] + [409] * (IN_FLIGHT - 1)
@@ -198,6 +255,42 @@ def test_the_past_at_full_volume(full):
         like(svc.summary(as_of=day), model.summary(day))
         for d in DEPLOYMENTS[::50]:
             like(svc.deployment(d, as_of=day), model.record(d, day))
+
+
+def test_fifty_pairs_of_days_at_once(full):
+    """50 reads in flight, each with an `as_of` and a `known` of its own, and each in time;
+    late scans between them keep the service from answering out of an old result."""
+    svc, model = full
+    pairs = [(n * 37 % 170, n * 37 % 170 + 1 + n * 13 % (179 - n * 37 % 170)) for n in range(50)]
+    assert len(set(pairs)) == 50
+    for path, more in (("/exposures", {"limit": 500}), ("/summary", {}),
+                       ("/exposures", {"limit": 500, "after": "d200/A5"})):
+        for _ in range(3):
+            first = model.deployments["d7"]["running"]
+            ok(svc.scan("d7", first, model.day - 1))
+            model.scan("d7", first, model.day - 1)
+            answers = together([lambda p=p: svc.get(path, OPS, as_of=p[0], known=p[1], **more)
+                                for p in pairs])
+            assert all(a.status_code == 200 for a in answers)
+            if path == "/summary":
+                for (as_of, known), answer in list(zip(pairs, answers))[::10]:
+                    like(ok(answer), model.summary(as_of, known))
+
+
+def test_what_was_known_at_full_volume(full):
+    svc, model = full
+    for as_of, known in ((0, 5), (30, 31), (60, 60), (90, 179), (120, 127), (178, 178)):
+        assert svc.exposures(as_of=as_of, known=known) == model.exposures(as_of, known)
+        like(svc.summary(as_of=as_of, known=known), model.summary(as_of, known))
+
+
+def test_memory_at_full_volume(full):
+    assert full
+    used = docker("stats", "--no-stream", "--format", "{{.MemUsage}}").split("/")[0].strip()
+    size = float(used.rstrip("KMGiB")) * {"KiB": 2 ** -20, "MiB": 2 ** -10, "GiB": 1}[
+        used.lstrip("0123456789.")]
+    REPORT.append(f"54,000 scans, 20,000 acceptances: {used} of memory")
+    assert size < 2, f"{used} in use"
 
 
 def test_export_and_import_at_full_volume(full):
@@ -228,7 +321,9 @@ def test_export_and_import_at_full_volume(full):
 def test_restart_at_full_volume(full):
     """Healthy within 60 s, and then ready: the first answers are complete and in time."""
     _, model = full
+    began = time.perf_counter()
     kill_and_start()
+    REPORT.append(f"54,000 scans: healthy {time.perf_counter() - began:.1f} s after a kill")
     again = Service()
     like(again.summary(), model.summary())
     assert again.exposures() == model.exposures()

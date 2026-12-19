@@ -1,6 +1,7 @@
-"""An independent model of the service: §1, §8, §9 and §11 as stages 2 and 3 change them, with
+"""An independent model of the service: §1, §8, §9 and §11 as stages 2 to 4 change them, with
 packages in ecosystems, yanks, freezes, plans that count slots, releases that require others,
-the top-level packages that bring one in, and the fleet at the end of every earlier day."""
+the top-level packages that bring one in, accepted risk, and the fleet at the end of every
+earlier day, as it is known now or was known on a later day."""
 from __future__ import annotations
 
 import itertools
@@ -8,7 +9,8 @@ import itertools
 import random
 
 import versions
-from support import FEED, OPS, advisory, deployment, fleet, like, ok, recorded, team_token
+from support import (FEED, OPS, advisory, deployment, fleet, like, ok, ranges_of, recorded,
+                     team_token)
 
 FIX_DAYS = ((90, 7), (70, 30), (40, 90), (0, 180))
 ALWAYS = (0, 1, 2, 3, 4, 5, 6)
@@ -20,10 +22,21 @@ def package(row):
 
 
 class Model:
+    """Keeps what each accepted request said, and works every answer out of that anew. A moment
+    is (day, number of the request in the order of acceptance); a read looks at the moments up
+    to the end of a day, among the requests accepted before a cut (`known`)."""
+
     def __init__(self, body):
         self.deployments = {d["deployment_id"]: {**d, "running": {}, "last_scan_day": None,
                                                  "freezes": []} for d in body["deployments"]}
-        self.ends = {}          # day -> the fleet at its end, for each day before the last change
+        self.first = {d: dict(about) for d, about in self.deployments.items()}
+        self.scans = {d: [] for d in self.deployments}      # -> [(moment, running)]
+        self.changes = {d: [] for d in self.deployments}    # -> [(moment, what is new)]
+        self.terms = {}         # advisory -> [(moment, ranges or () once withdrawn, severity)]
+        self.flags = {}         # advisory -> (number of the request, exploited day)
+        self.acceptances = {}   # (deployment, advisory) -> [(number, from, until)]
+        self.accepted = 0       # the number of the next request
+        self.rises = []         # [(new highest day, number of the request that raised it)]
         self._day = 0
         self.releases = {}      # package -> versions as released
         self.requires = {}      # (package, version as released) -> [(package, range)]
@@ -31,30 +44,40 @@ class Model:
         self._alike = {}
         self._wants = {}        # (package, version) -> what it requires
         self._known = {}        # (package, version) -> the same version as released
+        self._open = None, {}   # what `open` gave, and for which state
         self.yanked = set()     # (package, version as released)
         self.advisories = {}
-        self.open = {}          # (deployment_id, advisory_id) -> opened day
 
     @property
     def day(self):
-        """The highest accepted day. When it rises, the fleet as it stands is the one that
-        every day from the old one to the day before the new one ended with."""
+        """The highest accepted day. A late scan does not lower it."""
         return self._day
 
     @day.setter
     def day(self, new):
         if new > self._day:
-            self.ends[self._day] = self._now()
-        self._day = new
+            self.rises.append((new, self.accepted))
+            self._day = new
 
-    def _now(self):
-        return {d: dict(about) for d, about in self.deployments.items()}, dict(self.open)
+    def moment(self, day):
+        """The moment of a request that the service now accepts."""
+        self.day = day
+        self.accepted += 1
+        return day, self.accepted - 1
 
-    def at(self, day):
-        """(deployments, open exposures) at the end of `day`."""
-        if day >= self._day:
-            return self.deployments, self.open
-        return self.ends[max(k for k in self.ends if k <= day)]
+    def cut(self, known):
+        """The number of the first request of a day after `known`: those before it count."""
+        if known is None:
+            return self.accepted
+        return next((number for day, number in self.rises if day > known), self.accepted)
+
+    @property
+    def open(self):
+        """The exposures that hold now: {(deployment_id, advisory_id): opened day}."""
+        state = self.accepted, self._day
+        if self._open[0] != state:
+            self._open = state, self.opened(self._day, self.accepted)
+        return self._open[1]
 
     def released(self, p, version):
         """The release of this version as it was written, or None."""
@@ -68,7 +91,7 @@ class Model:
 
     def release(self, p, version, day, requires=()):
         """`requires`: [(name, introduced, fixed)], in the release's own ecosystem."""
-        self.day = day
+        self.moment(day)
         self.releases.setdefault(p, []).append(version)
         self.requires[p, version] = [((p[0], name), {"introduced": low, "fixed": high})
                                      for name, low, high in requires]
@@ -83,45 +106,94 @@ class Model:
         return self._wants[p, version]
 
     def yank(self, p, version, day):
-        self.day = day
+        self.moment(day)
         self.yanked.add((p, self.released(p, version)))
 
     def freeze(self, deployment_id, first, last, day):
-        self.day = day
+        self.moment(day)
         about = self.deployments[deployment_id]
         about["freezes"] = about["freezes"] + [(first, last)]
 
     def publish(self, body):
-        self.day = body["day"]
-        self.advisories[body["advisory_id"]] = {**body, "package": package(body),
-                                                "exploited_day": None}
-        for d in self.deployments:
-            self._settle(d, body["advisory_id"])
+        a = body["advisory_id"]
+        self.advisories[a] = {
+            "advisory_id": a, "ecosystem": body.get("ecosystem", "plain"),
+            "package": package(body), "ranges": body["ranges"], "severity": body["severity"],
+            "likelihood": body["likelihood"], "published_day": body["day"],
+            "exploited_day": None, "amended_day": None, "withdrawn_day": None}
+        self.terms[a] = [(self.moment(body["day"]), body["ranges"], body["severity"])]
 
-    def flag(self, advisory_id, day):
-        self.day = day
-        self.advisories[advisory_id]["exploited_day"] = day
+    def amend(self, a, day, **new):
+        """`new`: `ranges`, `severity` or both."""
+        about = self.advisories[a]
+        about.update(new, amended_day=day)
+        self.terms[a].append((self.moment(day), about["ranges"], about["severity"]))
+
+    def withdraw(self, a, day):
+        self.advisories[a]["withdrawn_day"] = day
+        self.terms[a].append((self.moment(day), (), self.advisories[a]["severity"]))
+
+    def flag(self, a, day, since=None):
+        self.advisories[a]["exploited_day"] = day if since is None else since
+        self.flags[a] = self.moment(day)[1], self.advisories[a]["exploited_day"]
 
     def scan(self, deployment_id, running, day):
-        self.day = day
-        self.deployments[deployment_id].update(running=dict(running), last_scan_day=day)
-        for a in self.advisories:
-            self._settle(deployment_id, a)
+        """`day` may be up to 14 lower than the highest."""
+        scans = self.scans[deployment_id]
+        scans.append((self.moment(day), dict(running)))
+        (last, _), runs = max(scans, key=lambda scan: scan[0])
+        self.deployments[deployment_id].update(running=runs, last_scan_day=last)
 
     def change(self, deployment_id, day, **new):
-        self.day = day
+        self.changes[deployment_id].append((self.moment(day), new))
         self.deployments[deployment_id].update(new)
 
-    def _settle(self, d, a):
-        about = self.advisories[a]
-        p = about["package"]
-        version = self.deployments[d]["running"].get(p)
-        if version is not None and versions.inside(p[0], version, about["ranges"]):
-            self.open.setdefault((d, a), self.day)
-        else:
-            self.open.pop((d, a), None)
+    def accept(self, d, a, until, day):
+        self.acceptances.setdefault((d, a), []).append((self.moment(day)[1], day, until))
 
     # what the service should answer
+
+    def told(self, rows, day, cut):
+        """The rows, each starting with its moment, up to the end of `day` and before the cut,
+        in the order of their moments."""
+        return sorted((row for row in rows if row[0][0] <= day and row[0][1] < cut),
+                      key=lambda row: row[0])
+
+    def opened(self, day, cut):
+        """The exposures that hold at the end of `day`: {(deployment_id, advisory_id): the day
+        of the first moment since which rule 2 has held without a break}."""
+        found, terms = {}, {}
+        for a, about in self.advisories.items():
+            then = self.told(self.terms[a], day, cut)
+            if then and then[-1][1]:
+                terms.setdefault(about["package"], []).append((a, then))
+        for d, scans in self.scans.items():
+            scans = self.told(scans, day, cut)
+            if not scans:
+                continue
+            scans = scans[:1] + [s for before, s in zip(scans, scans[1:]) if s[1] != before[1]]
+            for p in scans[-1][1]:
+                for a, then in terms.get(p, ()):
+                    since = self.since(p, scans, then)
+                    if since is not None:
+                        found[d, a] = since
+        return found
+
+    @staticmethod
+    def since(p, scans, terms):
+        """The day since which the scans and the advisory's terms, both in order, have met
+        without a break, or None. Walks back from the last moment to one that does not."""
+        runs, has, first = len(scans) - 1, len(terms) - 1, None
+        while runs >= 0 and has >= 0:
+            version, ranges = scans[runs][1].get(p), terms[has][1]
+            if version is None or not ranges or not versions.inside(p[0], version, ranges):
+                break
+            first = max(scans[runs][0], terms[has][0])
+            if scans[runs][0] > terms[has][0]:
+                runs -= 1
+            else:
+                has -= 1
+        return None if first is None else first[0]
 
     def via(self, running):
         """package -> the names of the top-level packages that reach it, in order."""
@@ -138,40 +210,62 @@ class Model:
                 found[p].append(top[1])
         return found
 
-    def exposures(self, as_of=None):
-        """The open exposures, now or as they stood at the end of the day `as_of`."""
-        day = self.day if as_of is None else as_of
-        deployments, opened_on = self.at(day)
-        rows, vias = [], {}
-        for (d, a), opened in sorted(opened_on.items()):
-            about, running = self.advisories[a], deployments[d]["running"]
-            p = about["package"]
+    def accepted_until(self, d, a, day, cut=None):
+        """The highest `until` among the acceptances that cover `day`, or None."""
+        return max((until for number, first, until in self.acceptances.get((d, a), ())
+                    if first <= day <= until and (cut is None or number < cut)), default=None)
+
+    def exposures(self, as_of=None, known=None):
+        """The open exposures, now or as they stood at the end of the day `as_of`, as of what
+        was known at the end of the day `known`."""
+        day, cut = self.day if as_of is None else as_of, self.cut(known)
+        rows, vias, runs = [], {}, {}
+        for (d, a), opened in sorted(self.opened(day, cut).items()):
+            p = self.advisories[a]["package"]
             if d not in vias:
-                vias[d] = self.via(running)
-            fix_by = opened + next(n for low, n in FIX_DAYS if about["severity"] >= low)
-            flagged = about["exploited_day"]
+                runs[d] = self.told(self.scans[d], day, cut)[-1][1]
+                vias[d] = self.via(runs[d])
+            severity = self.told(self.terms[a], day, cut)[-1][2]
+            fix_by = opened + next(n for low, n in FIX_DAYS if severity >= low)
+            number, flagged = self.flags.get(a, (cut, None))
+            until = self.accepted_until(d, a, day, cut)
             rows.append({"deployment_id": d, "advisory_id": a, "ecosystem": p[0],
-                         "package": p[1], "version": running[p], "via": vias[d][p],
+                         "package": p[1], "version": runs[d][p], "via": vias[d][p],
                          "opened_day": opened, "fix_by": fix_by,
-                         "exploited": flagged is not None and flagged <= day,
-                         "overdue": day > fix_by})
+                         "exploited": number < cut and flagged <= day,
+                         "overdue": day > fix_by and until is None, "accepted_until": until})
         return rows
 
-    def summary(self, as_of=None):
-        day = self.day if as_of is None else as_of
-        rows, (deployments, _) = self.exposures(as_of), self.at(day)
-        risk = sum(deployments[r["deployment_id"]]["criticality"]
-                   * self.advisories[r["advisory_id"]]["severity"]
-                   * (10 if r["exploited"] else 1) * (5 if r["overdue"] else 1) for r in rows)
+    def summary(self, as_of=None, known=None):
+        day, cut = self.day if as_of is None else as_of, self.cut(known)
+        rows = self.exposures(as_of, known)
+        risk = sum(self.settings(r["deployment_id"], day, cut)["criticality"]
+                   * self.told(self.terms[r["advisory_id"]], day, cut)[-1][2]
+                   * (10 if r["exploited"] else 1) * (5 if r["overdue"] else 1)
+                   for r in rows if r["accepted_until"] is None)
         return {"day": day, "open_exposures": len(rows), "risk": risk,
                 "overdue": sum(r["overdue"] for r in rows),
                 "exploited_open": sum(r["exploited"] for r in rows)}
 
+    def settings(self, d, day, cut):
+        """The team, criticality and windows at the end of `day`."""
+        about = dict(self.first[d])
+        for _, new in self.told(self.changes[d], day, cut):
+            about.update(new)
+        return about
+
     def record(self, d, as_of=None):
-        about = self.at(self.day if as_of is None else as_of)[0][d]
+        day = self.day if as_of is None else as_of
+        about = self.settings(d, day, self.accepted)
+        scans = self.told(self.scans[d], day, self.accepted)
+        (last, _), running = scans[-1] if scans else ((None, None), {})
         return {"deployment_id": d, "team_id": about["team_id"], "windows": about["windows"],
-                "criticality": about["criticality"], "last_scan_day": about["last_scan_day"],
-                "packages": recorded(about["running"])}
+                "criticality": about["criticality"], "last_scan_day": last,
+                "packages": recorded(running)}
+
+    def advisory(self, a):
+        """The advisory's record."""
+        return {**self.advisories[a], "package": self.advisories[a]["package"][1]}
 
     # rules 3 and 4, with the slots of stage 2 and the requirements of stage 3
 
@@ -367,6 +461,8 @@ class Model:
             assert not problems, f"day {day}: {d} is left with requirements broken: {problems}"
         if sets and used < slots:
             for d, a in sorted(self.open):
+                if self.accepted_until(d, a, day) is not None:
+                    continue
                 if (d, self.advisories[a]["package"]) not in taken and self.workable(d, day):
                     missed = self.sets(d, a, upgrades, slots)
                     assert not missed, (f"day {day}: {used} of {slots} slots used; {missed[0]} "
@@ -377,10 +473,12 @@ class Play:
     """Random days sent to a service and to the model. A day is `events()`, then `plan()`."""
 
     def __init__(self, svc, seed, count=12, pool=None, slots=(0, 1, 2, 3, 5, 1000), judge=None,
-                 rules=True):
-        """`rules`: hold every plan to rules 3 and 4; a check of something else need not."""
+                 rules=True, late=True):
+        """`rules`: hold every plan to rules 3 and 4; a check of something else need not.
+        `late`: send late scans and flags with `since`, which change earlier days."""
         self.svc, self.rng, self.slots, self.judge = svc, random.Random(seed), slots, judge
-        self.rules = rules
+        self.rules, self.late = rules, late
+        self.floor = 0          # the lowest day a scan may have, whatever the highest one
         # a name in every ecosystem, and five more in two of them
         self.pool = pool or [(e, "liba") for e in versions.ECOSYSTEMS] + [
             (e, f"lib{c}") for e in random.Random(seed).sample(versions.ECOSYSTEMS, 2)
@@ -392,8 +490,8 @@ class Play:
         ok(svc.reset(self.body), 204)
         self.model = Model(self.body)
         self.day, self.serial = 0, 0
-        self.stage = 3          # of the service played: 1 has no yanks, freezes or ecosystems,
-        #                         2 no requirements
+        self.stage = 4          # of the service played: 1 has no yanks, freezes or ecosystems,
+        #                         2 no requirements, 3 no amendments, late scans or acceptances
 
     def release(self, p):
         version = versions.generate(self.rng, p[0])
@@ -428,14 +526,19 @@ class Play:
         version = self.rng.choice(self.model.releases[p])
         return versions.respell(self.rng, p[0], version) if self.rng.random() < 0.3 else version
 
-    def scan(self, d, running):
-        ok(self.svc.scan(d, running, self.day))
-        self.model.scan(d, running, self.day)
+    def scan(self, d, running, day=None):
+        day = self.day if day is None else day
+        answer = ok(self.svc.scan(d, running, day))
+        self.model.scan(d, running, day)
+        if self.stage > 3:
+            like(answer["deployment"], self.model.record(d))
 
-    def advise(self):
+    def scan_something(self, d, day=None, least=0):
+        few = self.rng.randint(least, min(11, len(self.pool)))
+        self.scan(d, {p: self.run_something(p) for p in self.rng.sample(self.pool, few)}, day)
+
+    def some_ranges(self, p):
         rng, model = self.rng, self.model
-        self.serial += 1
-        p = rng.choice(self.pool)
         pairs = []
         while len(pairs) < rng.choice([1, 1, 2, 3]):
             ends = [rng.choice(model.releases[p] + [versions.generate(rng, p[0])])
@@ -443,8 +546,17 @@ class Play:
             low, high = versions.ordered(p[0], ends)
             if not versions.same(p[0], low, high):
                 pairs.append((rng.choice([low, low, None]), rng.choice([high, high, high, None])))
-        sent = advisory(f"A{self.serial}", p, pairs, rng.choice([0, 20, 39, 40, 69, 70, 89, 90,
-                                                                 100]),
+        return pairs
+
+    def some_severity(self):
+        return self.rng.choice([0, 20, 39, 40, 69, 70, 89, 90, 100])
+
+    def advise(self):
+        rng, model = self.rng, self.model
+        self.serial += 1
+        p = rng.choice(self.pool)
+        pairs = self.some_ranges(p)
+        sent = advisory(f"A{self.serial}", p, pairs, self.some_severity(),
                         rng.randint(0, 1000), self.day)
         ok(self.svc.post("/advisories", FEED, sent), 201)
         model.publish(sent)
@@ -475,15 +587,20 @@ class Play:
                 self.release(p)
         for d in model.deployments:
             if day == 0 or rng.random() < 0.06:
-                few = rng.randint(0 if day else 4, min(11, len(self.pool)))
-                self.scan(d, {p: self.run_something(p) for p in rng.sample(self.pool, few)})
+                self.scan_something(d, least=0 if day else 4)
         for _ in range(rng.choice([0, 1, 1, 2, 3])):
             self.advise()
-        quiet = [a for a, about in model.advisories.items() if about["exploited_day"] is None]
+        standing = [a for a, about in model.advisories.items() if about["withdrawn_day"] is None]
+        quiet = [a for a in standing if model.advisories[a]["exploited_day"] is None]
         if quiet and rng.random() < 0.3:
-            a = rng.choice(quiet)
-            ok(self.svc.flag(a, day))
-            model.flag(a, day)
+            a, since = rng.choice(quiet), {}
+            if self.stage > 3 and self.late and rng.random() < 0.6:
+                since = {"since": rng.randint(max(model.advisories[a]["published_day"], day - 9),
+                                              day)}
+            ok(self.svc.flag(a, day, **since))
+            model.flag(a, day, **since)
+        if self.stage > 3:
+            self.revise(standing)
         if rng.random() < 0.2:
             d = rng.choice(list(model.deployments))
             new = rng.choice([{"criticality": rng.randint(1, 5)},
@@ -495,25 +612,64 @@ class Play:
         if self.stage > 1 and rng.random() < 0.4:
             self.freeze()
 
+    def revise(self, standing):
+        """What stage 4 adds: amendments, withdrawals, late scans and acceptances."""
+        rng, model, day = self.rng, self.model, self.day
+        for _ in range(rng.choice([0, 0, 1, 2]) if standing else 0):
+            a, new = rng.choice(standing), {}
+            if rng.random() < 0.6:
+                new["ranges"] = ranges_of(self.some_ranges(model.advisories[a]["package"]))
+            if not new or rng.random() < 0.4:
+                new["severity"] = self.some_severity()
+            ok(self.svc.amend(a, day, **new))
+            model.amend(a, day, **new)
+        if standing and rng.random() < 0.12:
+            a = rng.choice(standing)
+            ok(self.svc.withdraw(a, day))
+            model.withdraw(a, day)
+        for d in model.deployments if self.late else ():
+            if rng.random() < 0.08:
+                self.scan_something(d, max(self.floor, day - rng.randint(0, 14)))
+        here = sorted(model.open)
+        for d, a in rng.sample(here, min(len(here), rng.choice([0, 1, 2]))):
+            self.accept(d, a, day + rng.choice([0, 1, 2, 5, 15]))
+
+    def accept(self, d, a, until):
+        token = self.rng.choice([OPS, team_token(self.model.deployments[d]["team_id"])])
+        like(ok(self.svc.accept(d, a, until, self.day, token), 201), {"acceptance": {
+            "deployment_id": d, "advisory_id": a, "from": self.day, "until": until}})
+        self.model.accept(d, a, until, self.day)
+
     def compare(self):
-        like(self.svc.exposures(), self.model.exposures())
+        like(self.svc.exposures(), self.shown())
         like(self.svc.summary(), self.model.summary())
 
-    def compare_past(self, days=None, tokens=(OPS,)):
-        """Every earlier day, or `days`, as the service shows it and as it was."""
-        model = self.model
+    def shown(self, *when):
+        """The model's exposures with the members that the stage played has."""
+        rows = self.model.exposures(*when)
+        return rows if self.stage > 3 else [
+            {k: v for k, v in row.items() if k != "accepted_until"} for row in rows]
+
+    def compare_past(self, days=None, tokens=(OPS,), known=None):
+        """Every earlier day, or `days`, as the service shows it and as it was; with `known`,
+        as it was known then."""
+        model, more = self.model, {} if known is None else {"known": known}
         for day in range(model.day + 1) if days is None else days:
             for token in tokens:
-                like(self.svc.exposures(token, as_of=day),
-                     [e for e in model.exposures(day) if token == OPS or token == team_token(
+                like(self.svc.exposures(token, as_of=day, **more),
+                     [e for e in self.shown(day, known) if token == OPS or token == team_token(
                          model.deployments[e["deployment_id"]]["team_id"])])
-            like(self.svc.summary(as_of=day), model.summary(day))
-            for d in model.deployments:
+            like(self.svc.summary(as_of=day, **more), model.summary(day, known))
+            for d in model.deployments if known is None else ():
                 like(self.svc.deployment(d, as_of=day), model.record(d, day))
 
     def compare_records(self):
         for d in self.model.deployments:
             like(self.svc.deployment(d), self.model.record(d))
+        for a in self.model.advisories:
+            want = self.model.advisory(a)
+            like(self.svc.advisory(a), want if self.stage > 3 else {
+                k: v for k, v in want.items() if k not in ("amended_day", "withdrawn_day")})
 
     def plan(self):
         """Ask for the day's plan, check it and carry most of it out; then the day is over."""
@@ -522,7 +678,7 @@ class Play:
         plan = ok(self.svc.plan(day, n), 201)["plan"]
         if self.stage == 1:
             plan["upgrades"] = [{"ecosystem": "plain", **up} for up in plan["upgrades"]]
-        model.day = day
+        model.moment(day)
         if self.rules:
             model.check_plan(plan, day, n)
         if self.judge:
@@ -584,20 +740,46 @@ class Both:
         ok(self.svc.change(d, day, **new))
         self.model.change(d, day, **new)
 
-    def flag(self, advisory_id, day=None):
+    def flag(self, advisory_id, day=None, **since):
         day = self.model.day if day is None else day
-        ok(self.svc.flag(advisory_id, day))
-        self.model.flag(advisory_id, day)
+        ok(self.svc.flag(advisory_id, day, **since))
+        self.model.flag(advisory_id, day, **since)
+
+    def amend(self, advisory_id, day=None, pairs=None, **new):
+        day = self.model.day if day is None else day
+        if pairs is not None:
+            new["ranges"] = ranges_of(pairs)
+        ok(self.svc.amend(advisory_id, day, **new))
+        self.model.amend(advisory_id, day, **new)
+
+    def withdraw(self, advisory_id, day=None):
+        day = self.model.day if day is None else day
+        ok(self.svc.withdraw(advisory_id, day))
+        self.model.withdraw(advisory_id, day)
+
+    def accept(self, d, advisory_id, until, day=None):
+        day = self.model.day if day is None else day
+        ok(self.svc.accept(d, advisory_id, until, day), 201)
+        self.model.accept(d, advisory_id, until, day)
 
     def plan(self, slots, day=None):
         """The next day's plan unless `day` is given, as {(deployment, name): version}."""
         day = self.model.day + 1 if day is None else day
         body = ok(self.svc.plan(day, slots), 201)["plan"]
-        self.model.day = day
+        self.model.moment(day)
         self.model.check_plan(body, day, slots)
         self.last = body
         return {(u["deployment_id"], u["package"]): u["version"] for u in body["upgrades"]}
 
-    def compare(self):
+    def compare(self, past=False):
+        """What the service shows now, and with `past` on every day as known on every later
+        one."""
         like(self.svc.exposures(), self.model.exposures())
         like(self.svc.summary(), self.model.summary())
+        for day in range(self.model.day + 1) if past else ():
+            for d in self.model.deployments:
+                like(self.svc.deployment(d, as_of=day), self.model.record(d, day))
+            for known in (None, *range(day, self.model.day + 1)):
+                when = {"as_of": day} if known is None else {"as_of": day, "known": known}
+                like(self.svc.exposures(**when), self.model.exposures(day, known))
+                like(self.svc.summary(**when), self.model.summary(day, known))

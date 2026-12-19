@@ -264,6 +264,7 @@ def test_the_models_search_finds_the_smallest_sets():
     for seed in range(16):
         played = None
         played = Play(Nothing(), seed)
+        played.stage = 3                 # its answers have no records to compare
         for _ in range(25):
             played.events()
             played.day += 1

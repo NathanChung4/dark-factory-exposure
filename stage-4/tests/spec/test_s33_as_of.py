@@ -29,9 +29,10 @@ def shown(svc, model, **params):
 
 @pytest.mark.parametrize("seed", range(500, 503))
 def test_every_day_is_shown_as_it_was_shown_then(svc, seed):
-    """What the service answered at the end of each day, it answers for that day for ever: in
-    the same words, after the fleet went on, a kill, and a move to a fresh service."""
-    played = Play(svc, seed, rules=False)
+    """What the service answered at the end of each day, it answers for that day for ever, as
+    long as nothing comes late (stage 4: test_s43_known): in the same words, after the fleet
+    went on, a kill, and a move to a fresh service."""
+    played = Play(svc, seed, rules=False, late=False)
     then = []
     for _ in range(24):
         played.play(1, compare=False)
@@ -188,7 +189,7 @@ def test_refused_and_repeated_requests_leave_the_past_alone(svc, both):
     both.scan("d1", both.old, 5)
     before = [svc.snapshot(), past(svc, 2), past(svc, 3), past(svc, 4)]
     ok(svc.post("/deployments/d1/scans", SCANNER, sent, key="K"))
-    refused(svc.scan("d1", both.new, 3), 409, "stale_time")
+    refused(svc.flag("A1", 3), 409, "stale_time")
     refused(svc.scan("d1", {(WREN, "libz"): "9.0.0"}, 8), 409, "unknown_release")
     refused(svc.change("d1", 4, criticality=1), 409, "stale_time")
     assert [svc.snapshot(), past(svc, 2), past(svc, 3), past(svc, 4)] == before

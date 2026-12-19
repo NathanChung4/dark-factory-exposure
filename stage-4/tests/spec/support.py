@@ -97,8 +97,21 @@ class Service:
         return self.post("/advisories", FEED, advisory(advisory_id, package, ranges, severity,
                                                        likelihood, day), key)
 
-    def flag(self, advisory_id, day=0, key=None):
-        return self.post(f"/advisories/{segment(advisory_id)}/exploited", FEED, {"day": day}, key)
+    def flag(self, advisory_id, day=0, key=None, **since):
+        return self.post(f"/advisories/{segment(advisory_id)}/exploited", FEED,
+                         {"day": day, **since}, key)
+
+    def amend(self, advisory_id, day=0, key=None, **new):
+        return self.post(f"/advisories/{segment(advisory_id)}/amendments", FEED,
+                         {"day": day, **new}, key)
+
+    def withdraw(self, advisory_id, day=0, key=None):
+        return self.post(f"/advisories/{segment(advisory_id)}/withdrawal", FEED, {"day": day}, key)
+
+    def accept(self, deployment_id, advisory_id, until, day=0, token=OPS, key=None):
+        return self.post("/acceptances", token, {"deployment_id": deployment_id,
+                                                 "advisory_id": advisory_id, "until": until,
+                                                 "day": day}, key)
 
     def scan(self, deployment_id, running, day=0, key=None):
         return self.post(f"/deployments/{segment(deployment_id)}/scans", SCANNER,
@@ -131,6 +144,9 @@ class Service:
     def deployment(self, deployment_id, token=OPS, **params):
         return ok(self.get(f"/deployments/{segment(deployment_id)}", token, **params))[
             "deployment"]
+
+    def advisory(self, advisory_id):
+        return ok(self.get(f"/advisories/{segment(advisory_id)}", OPS))["advisory"]
 
     def exposures(self, token=OPS, limit=500, **params):
         """Every open exposure the token sees, page by page."""

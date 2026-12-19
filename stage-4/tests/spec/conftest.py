@@ -75,6 +75,12 @@ def stage_2():
         yield url
 
 
+@pytest.fixture(scope="session")
+def stage_3():
+    with earlier("stage-3") as url:
+        yield url
+
+
 def pytest_terminal_summary(terminalreporter):
     took, what = support.SLOWEST
     terminalreporter.write_line(f"slowest request {took:.3f} s: {what}")

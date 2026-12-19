@@ -1,4 +1,4 @@
-"""The starting policy of §14 as stages 2 and 3 change it, written from their text alone."""
+"""The starting policy of §14 as stages 2 to 4 change it, written from their text alone."""
 import itertools
 
 from model import FIX_DAYS
@@ -11,6 +11,8 @@ def ranked(model, day):
     listed = []
     for (d, a), opened in model.open.items():
         where, about = model.deployments[d], model.advisories[a]
+        if model.accepted_until(d, a, day) is not None:
+            continue
         if not model.workable(d, day) or not model.closers(d, a):
             continue
         fix_by = opened + next(n for low, n in FIX_DAYS if about["severity"] >= low)

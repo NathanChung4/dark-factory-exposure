@@ -7,10 +7,12 @@ import json
 
 import pytest
 
-from support import (FEED, OPS, SCANNER, Service, deployment, fleet, kill_and_start, ok,
-                     refused, team_token, together)
+from support import (FEED, OPS, SCANNER, Service, advisory, deployment, fleet, kill_and_start, ok,
+                     ranges_of, refused, team_token, together)
 
-NAMES = {"requires", "via", "range", "as_of", "ecosystem", "yanks", "freezes", "yanked_day", "from", "until", "unknown"}
+NAMES = {"requires", "via", "range", "as_of", "ecosystem", "yanks", "freezes", "yanked_day",
+         "from", "until", "unknown", "amended_day", "withdrawn_day", "since", "known",
+         "amendments", "withdrawals", "acceptances", "accepted_until"}
 
 
 class Pairs(list):
@@ -164,7 +166,7 @@ def small_fleet(svc, stage):
     ok(svc.scan("d1", {"liba": "1.0.0"}))
     ok(svc.scan("d2", {}))
     ok(svc.plan(0, 0), 201)
-    if stage == 3:
+    if stage >= 3:
         ok(svc.release("client", "1.0.0", requires=[("liba", None, "2.0.0"),
                                                     ("ghost", "0.0.0", None)]), 201)
         ok(svc.scan("d1", {"liba": "1.0.0", "client": "1.0.0"}))
@@ -178,23 +180,35 @@ def small_fleet(svc, stage):
     ok(svc.new_token("team-2", team_id="t2"))
     refused(svc.post("/plans", OPS, {"day": 0, "slots": 1}), 409, "already_planned")
     ok(svc.post("/releases", "feed-2", {"package": "liba", "version": "3.0.0", "day": 1}), 201)
-    if stage == 3:                          # a past worth keeping: every kind of change on day 1
+    if stage >= 3:                          # a past worth keeping: every kind of change on day 1
         ok(svc.change("d1", 1, criticality=3, windows=[5]))
         ok(svc.scan("d1", {"liba": "2.0.0"}, 1))
         ok(svc.scan("d2", {"liba": "1.0.0"}, 1))
         ok(svc.scan("d1", {"liba": "1.0.0"}, 2))
+    if stage >= 4:
+        for day, a in ((0, "B0"), (1, "B1"), (2, "B2")):
+            ok(svc.post("/advisories", "feed-2", advisory(a, "liba", [(None, None)], 50, 1, 2)),
+               201)
+            ok(svc.post(f"/advisories/{a}/amendments", "feed-2", {"day": 2, "severity": day}))
+        ok(svc.post("/advisories/B1/withdrawal", "feed-2", {"day": 2}))
+        ok(svc.post("/advisories/B2/amendments", "feed-2", {
+            "day": 2, "ranges": ranges_of([("1.0.0", None)])}))
+        ok(svc.post("/advisories/B2/exploited", "feed-2", {"day": 3, "since": 2}))
+        ok(svc.accept("d1", "B0", 3, 3), 201)
+        ok(svc.accept("d1", "B2", 9, 3), 201)
+        ok(svc.scan("d2", {}, 0))                          # late
 
 
-DOCUMENTS = [f"stage {n}{more}" for n in (3, 2, 1) for more in ("", ", fresh")] + [
-    "stage 3, from 2"]
+DOCUMENTS = [f"stage {n}{more}" for n in (4, 3, 2, 1) for more in ("", ", fresh")] + [
+    "stage 4, from 3", "stage 4, from 2"]
 
 
 @pytest.fixture(scope="module")
-def documents(stage_1, stage_2):
-    """By name: a small fleet and a fresh service, of this stage and the two before, and the
-    stage 2 fleet after its import and one more day here."""
+def documents(stage_1, stage_2, stage_3):
+    """By name: a small fleet and a fresh service, of this stage and the three before, and the
+    fleets of stages 3 and 2 after their import and one more day here."""
     found = {}
-    for stage, address in ((3, None), (2, stage_2), (1, stage_1)):
+    for stage, address in ((4, None), (3, stage_3), (2, stage_2), (1, stage_1)):
         svc = Service(address) if address else Service()
         small_fleet(svc, stage)
         found[f"stage {stage}"] = ok(svc.get("/_test/export"))
@@ -202,9 +216,11 @@ def documents(stage_1, stage_2):
         found[f"stage {stage}, fresh"] = ok(svc.get("/_test/export"))
         svc.close()
     svc = Service()
-    ok(svc.send("POST", "/_test/import", body=found["stage 2"]), 204)
-    ok(svc.change("d1", 2, criticality=4))
-    found["stage 3, from 2"] = ok(svc.get("/_test/export"))
+    for stage in (3, 2):
+        ok(svc.send("POST", "/_test/import", body=found[f"stage {stage}"]), 204)
+        ok(svc.change("d1", 3, criticality=4))
+        ok(svc.scan("d1", {"liba": "1.0.0"}, 2))
+        found[f"stage 4, from {stage}"] = ok(svc.get("/_test/export"))
     svc.close()
     return found
 
