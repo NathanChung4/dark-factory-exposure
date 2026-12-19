@@ -4,18 +4,26 @@ import (
 	"cmp"
 	"math"
 	"slices"
+
+	"exposure/internal/version"
 )
 
 // Tuning values, chosen by measuring whole quarters (see tools/).
-var (
-	// flagCaution scales the chance of a later exploit flag.
-	flagCaution = 1.0
+const (
+	// flagCaution scales the chance of a later exploit flag: a flag that does
+	// arrive can still be answered then, so it counts for less than its odds.
+	flagCaution = 0.3
 	// queueDays is added to the wait for the next window: a deployment passed
-	// over today may be passed over again.
-	queueDays = 2.0
+	// over today is likely to be passed over again.
+	queueDays = 6.0
+	// A fix announced but not yet released would need a second upgrade of the
+	// same package. For this many days after such an advisory, an upgrade that
+	// leaves it open is worth only pendingDiscount of its value.
+	pendingDays     = 5
+	pendingDiscount = 0.25
 	// ahead scales the value of an upgrade that closes nothing today but moves
 	// off versions a later advisory is likely to contain.
-	ahead = 700.0
+	ahead = 10.0
 	// behindHalf is how many releases behind the newest make a future advisory
 	// half as likely to matter as it can.
 	behindHalf = 2.0
@@ -69,6 +77,9 @@ func Plan(in Input) []Upgrade {
 			var value float64
 			if m.closes {
 				value = p.closingValue(&m, fixBy[pair{d.ID, pkg}], in.Day, wait)
+				if p.leavesFixPending(&m, in.Day) {
+					value *= pendingDiscount
+				}
 			}
 			value += p.aheadValue(&m, in.Day)
 			value *= float64(d.Criticality)
@@ -121,6 +132,20 @@ func (p *packageState) closingValue(m *move, fixBy map[string]int64, day int64, 
 		}
 	}
 	return value
+}
+
+// leavesFixPending reports whether the move leaves open a recent advisory whose
+// announced fix has not been released yet.
+func (p *packageState) leavesFixPending(m *move, day int64) bool {
+	newest := p.releases[len(p.releases)-1]
+	unreleased := func(r version.Range) bool { return r.Fixed != nil && r.Fixed.Compare(newest) > 0 }
+	for i := range m.held.all() {
+		a := p.advisories[i]
+		if p.cover[m.target].has(i) && day-a.PublishedDay <= pendingDays && slices.ContainsFunc(a.Ranges, unreleased) {
+			return true
+		}
+	}
+	return false
 }
 
 // aheadValue estimates the weight per unit of criticality that advisories yet to
