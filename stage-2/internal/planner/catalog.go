@@ -47,27 +47,27 @@ func expectedWeight(a *Advisory, day int64, delay float64) float64 {
 
 // packageState is what the planner knows about one package.
 type packageState struct {
-	releases   []version.Version // oldest first
-	advisories []*Advisory       // by id
-	weights    []float64         // expected weight of each advisory
-	cover      []bitset          // per release, the advisories containing it
-	risk       []float64         // per release, the summed weight of those
-	moves      map[version.Version]move
+	releases   []Release   // oldest first
+	advisories []*Advisory // by id
+	weights    []float64   // expected weight of each advisory
+	cover      []bitset    // per release, the advisories containing it
+	risk       []float64   // per release, the summed weight of those
+	moves      map[string]*move
 }
 
-// move is the best upgrade from one running version of a package.
+// move is what there is to choose from at one running version of a package.
 type move struct {
 	held   bitset // advisories containing the running version
-	behind int    // releases newer than the running version
 	risk   float64
-	target int  // index of the chosen release, or -1 if none is worth taking
-	closes bool // the target closes an exposure the running version has
+	next   int  // index of the first newer release
+	best   int  // the release to prefer on its own, or -1 if none is worth taking
+	closes bool // best closes an exposure the running version has
 }
 
-func newCatalog(in *Input) map[string]*packageState {
-	catalog := make(map[string]*packageState, len(in.Releases))
+func newCatalog(in *Input) map[version.Package]*packageState {
+	catalog := make(map[version.Package]*packageState, len(in.Releases))
 	for pkg, releases := range sortedReleases(in.Releases) {
-		catalog[pkg] = &packageState{releases: releases, moves: map[version.Version]move{}}
+		catalog[pkg] = &packageState{releases: releases, moves: map[string]*move{}}
 	}
 	advisories := make([]*Advisory, len(in.Advisories))
 	for i := range in.Advisories {
@@ -87,6 +87,14 @@ func newCatalog(in *Input) map[string]*packageState {
 	return catalog
 }
 
+// position returns where v is, or would be, among the releases.
+func (p *packageState) position(v version.Version) int {
+	i, _ := slices.BinarySearchFunc(p.releases, v, func(r Release, v version.Version) int {
+		return r.Version.Compare(v)
+	})
+	return i
+}
+
 // index works out which advisories contain each release, sweeping the releases
 // once: every range covers one run of them.
 func (p *packageState) index() {
@@ -96,10 +104,10 @@ func (p *packageState) index() {
 		for _, r := range a.Ranges {
 			from, to := 0, len(p.releases)
 			if r.Introduced != nil {
-				from, _ = slices.BinarySearchFunc(p.releases, *r.Introduced, version.Version.Compare)
+				from = p.position(*r.Introduced)
 			}
 			if r.Fixed != nil {
-				to, _ = slices.BinarySearchFunc(p.releases, *r.Fixed, version.Version.Compare)
+				to = p.position(*r.Fixed)
 			}
 			if from < to {
 				edges[from] = append(edges[from], edge{i, 1})
@@ -144,28 +152,30 @@ func (p *packageState) weigh(set bitset) float64 {
 	return sum
 }
 
-// from chooses the upgrade from the running version: among the newer releases
-// that close an exposure, or among all newer releases if none does, the one with
-// the least risk, and the newest of equals.
-func (p *packageState) from(running version.Version) move {
-	if m, ok := p.moves[running]; ok {
+// from describes the running version. Its best release is, among the newer ones
+// a plan may move to that close an exposure, or among all of those if none does,
+// the one with the least risk, and the newest of equals.
+func (p *packageState) from(running version.Version) *move {
+	if m, ok := p.moves[running.Key()]; ok {
 		return m
 	}
-	next := newerThan(p.releases, running)
-	m := move{held: p.containing(running), behind: len(p.releases) - next, target: -1}
+	m := &move{held: p.containing(running), next: newerThan(p.releases, running), best: -1}
 	m.risk = p.weigh(m.held)
-	for i := next; i < len(p.releases); i++ {
+	for i := m.next; i < len(p.releases); i++ {
+		if p.releases[i].Yanked {
+			continue
+		}
 		closes := m.held.exceeds(p.cover[i])
-		better := m.target < 0 ||
+		better := m.best < 0 ||
 			(closes && !m.closes) ||
-			(closes == m.closes && p.risk[i] <= p.risk[m.target])
+			(closes == m.closes && p.risk[i] <= p.risk[m.best])
 		if better {
-			m.target, m.closes = i, closes
+			m.best, m.closes = i, closes
 		}
 	}
-	if m.target >= 0 && !m.closes && p.risk[m.target] > m.risk {
-		m.target = -1
+	if m.best >= 0 && !m.closes && p.risk[m.best] > m.risk {
+		m.best = -1
 	}
-	p.moves[running] = m
+	p.moves[running.Key()] = m
 	return m
 }
