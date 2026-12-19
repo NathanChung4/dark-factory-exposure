@@ -146,16 +146,11 @@ func (s *State) exposureView(deploymentID string, then standing, e exposure, r r
 // and known are as in an ExposureQuery.
 func (s *State) Summary(asOf, known *int64) Summary {
 	r := s.reading(asOf, known)
-	if r.past {
-		return s.count(r)
+	key := summaryKey{day: r.day, known: unasked}
+	if r.past && known != nil {
+		key.known = *known
 	}
-	// Many reads ask for it between two changes, some beside a plan.
-	if kept := s.today.Load(); kept != nil {
-		return *kept
-	}
-	sum := s.count(r)
-	s.today.Store(&sum)
-	return sum
+	return s.summaries.of(key, func() Summary { return s.count(r) })
 }
 
 // count works out the summary of a reading.

@@ -53,10 +53,19 @@ func (c TokenChange) caller() Caller {
 	}
 }
 
+// reach is the earliest day whose summary the change can alter: its own, or for
+// a flag the day since which the advisory has been exploited.
+func (c Change) reach() int64 {
+	if c.Since != nil {
+		return min(*c.Since, c.Day)
+	}
+	return c.Day
+}
+
 // apply carries out a change the request's checks have already allowed.
 func (s *State) apply(c Change) {
 	s.Day = max(s.Day, c.Day) // a late scan has an earlier day
-	s.today.Store(nil)
+	s.summaries.forget(c.reach())
 	switch {
 	case c.Token != nil:
 		s.tokens.give(c.Token.caller(), c.Token.Token)

@@ -411,12 +411,17 @@ func TestReadsMatchAReplayOfEveryRequest(t *testing.T) {
 			if r.IntN(60) == 0 {
 				h.state = reimported(t, h.state)
 			}
-			// Today's summary is kept between changes and counts from what
-			// each open exposure holds: after any change it must still say what
-			// counting afresh and a replay of everything say.
-			today := h.state.Summary(nil, nil)
-			if fresh := h.state.count(h.state.reading(nil, nil)); today != fresh {
-				t.Fatalf("seed %d after %+v: kept %+v, counted %+v", seed, change, today, fresh)
+			// Summaries are kept between changes, and today's counts from
+			// what each open exposure holds: after any change they must still
+			// say what counting afresh and a replay of everything say.
+			now := h.state.Day
+			for _, asOf := range []int64{0, now / 2, max(0, now-2), now} {
+				for _, known := range []*int64{nil, &asOf, &now} {
+					kept := h.state.Summary(&asOf, known)
+					if fresh := h.state.count(h.state.reading(&asOf, known)); kept != fresh {
+						t.Fatalf("seed %d after %+v, as_of %d: kept %+v, counted %+v", seed, change, asOf, kept, fresh)
+					}
+				}
 			}
 			if r.IntN(10) == 0 {
 				day := h.state.Day
