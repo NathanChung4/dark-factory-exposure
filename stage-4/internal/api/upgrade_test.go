@@ -9,8 +9,8 @@ import (
 	"testing"
 )
 
-// testdata holds exports taken from stage-1 and stage-2 containers, and what each
-// service answered to the requests that made it.
+// testdata holds exports taken from stage-1 and stage-2 containers and from the
+// stage-3 service, and what each answered to the requests that made it.
 type recording struct {
 	Calls []struct {
 		Path, Token, Key, Body, Response string
@@ -252,6 +252,100 @@ func TestAlteredStage2DocumentIsRefused(t *testing.T) {
 		strings.Replace(document, `"day":`, `"lists":[],"day":`, 1),
 		strings.Replace(document, `"exposures":`, `"history":"","exposures":`, 1),
 		strings.Replace(document, `"format":"exposure-state-2"`, `"format":"exposure-state-3"`, 1),
+	} {
+		if altered == document {
+			t.Fatal("alteration did not apply")
+		}
+		s.refused(422, "validation_failed", "POST", "/_test/import", "", "", altered)
+	}
+}
+
+// asStage3 parses an answer and removes what stage 4 adds to it.
+func asStage3(t *testing.T, text string) any {
+	t.Helper()
+	var value any
+	if err := json.Unmarshal([]byte(text), &value); err != nil {
+		t.Fatal(err)
+	}
+	if answer, ok := value.(map[string]any); ok {
+		if record, ok := answer["advisory"].(map[string]any); ok {
+			asBeforeAmendments(t, record)
+		}
+		exposures, _ := answer["exposures"].([]any)
+		for _, e := range exposures {
+			asBefore(t, e.(map[string]any))
+		}
+	}
+	return value
+}
+
+func TestImportOfStage3(t *testing.T) {
+	document, answers := load(t, "stage3")
+	s := start(t)
+	s.expect(204, "POST", "/_test/import", "", "", document)
+
+	// What stage 3 answered, asked now with a suffix for the reads it fits.
+	check := func(s *service, suffix string) {
+		t.Helper()
+		for _, read := range answers.Reads {
+			path := read.Path
+			if suffix != "" {
+				if !strings.Contains(path, "as_of") {
+					continue
+				}
+				path += suffix
+			}
+			if got := s.get(200, path, read.Token); !reflect.DeepEqual(asStage3(t, got), asStage3(t, read.Response)) {
+				t.Errorf("%s answers %s, stage 3 said %s", path, got, read.Response)
+			}
+		}
+		for _, call := range answers.Calls {
+			status, got := s.call("POST", call.Path, call.Token, call.Key, call.Body)
+			if status != call.Status || got != call.Response {
+				t.Errorf("%s key %s answers %d %s, stage 3 said %d %s", call.Path, call.Key, status, got, call.Status, call.Response)
+			}
+		}
+	}
+	check(s, "")
+
+	// The document records day 10: no scan can be dated before it, and nothing
+	// can be asked for as known before it.
+	bounds := func(s *service) {
+		t.Helper()
+		s.refused(409, "stale_time", "POST", "/deployments/d2/scans", "scan", "early", `{"day":9,"packages":[]}`)
+		s.refused(422, "validation_failed", "GET", "/summary?as_of=9&known=9", "ops", "", "")
+		s.get(200, "/summary?as_of=9&known=10", "ops")
+	}
+	bounds(s)
+
+	// Later days, one with a late scan of the import's last day, do not change
+	// what was known by then.
+	s.post(200, "/deployments/d2/scans", "scan", `{"day":16,"packages":[{"package":"libz","version":"1.2.0"}]}`)
+	s.post(200, "/deployments/d2/scans", "scan", `{"day":10,"packages":[{"package":"libz","version":"2.0.0"}]}`)
+	bounds(s)
+	check(s, "&known=10")
+	if got := s.get(200, "/deployments/d2?as_of=10", "ops"); !strings.Contains(got, `"version":"2.0.0"`) {
+		t.Errorf("the late scan of day 10 is not there: %s", got)
+	}
+	s.restart()
+	bounds(s)
+	check(s, "&known=10")
+	other := start(t)
+	other.expect(204, "POST", "/_test/import", "", "", s.get(200, "/_test/export", ""))
+	bounds(other)
+	check(other, "&known=10")
+}
+
+func TestAlteredStage3DocumentIsRefused(t *testing.T) {
+	document, _ := load(t, "stage3")
+	s := start(t)
+	for _, altered := range []string{
+		strings.Replace(document, `"criticality":5`, `"criticality":4`, 1),
+		strings.Replace(document, `"day":`, `"floor":3,"day":`, 1),
+		strings.Replace(document, `"day":`, `"acceptances":[],"day":`, 1),
+		strings.Replace(document, `"severity":75`, `"severity":75,"event":1`, 1),
+		strings.Replace(document, `"fix_by":`, `"fix_by":1`, 1),
+		strings.Replace(document, `"format":"exposure-state-3"`, `"format":"exposure-state-4"`, 1),
 	} {
 		if altered == document {
 			t.Fatal("alteration did not apply")
