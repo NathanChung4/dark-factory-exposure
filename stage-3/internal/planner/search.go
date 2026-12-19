@@ -15,9 +15,9 @@ import (
 // does besides searching grows with the packages its deployments run, so that a
 // large fleet has less to search with.
 const (
-	planWork         = 120_000_000 // for all the searches of a plan, less
+	planWork         = 130_000_000 // for all the searches of a plan, less
 	memberWork       = 9_000       // for each package of each deployment,
-	leastPlanWork    = 40_000_000  // but never less than this
+	leastPlanWork    = 45_000_000  // but never less than this
 	finishWork       = 6_000_000   // of it, held back to fill the slots left over
 	leastCheap       = 30_000      // what a first search may do when many are waiting
 	mostCheap        = 2_000_000   // and when few are

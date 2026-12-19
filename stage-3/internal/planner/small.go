@@ -2,11 +2,12 @@ package planner
 
 import "slices"
 
-// Sets of up to three upgrades are found by trying them: a release that closes
-// the exposure, and a move to mend each requirement that it breaks. This is far
-// cheaper than the general search and misses none so small, so the plan does it
-// for every open exposure before it searches deeper.
-const smallSet = 3
+// Sets of up to four upgrades are found by trying them: a release that closes
+// the exposure, a move to mend a requirement that it breaks, and so on for what
+// that move breaks in turn. This misses none so small, which the general search
+// can, so the finishing pass does it for every open exposure before it searches
+// deeper.
+const smallSet = 4
 
 // smallWork is how many checks of rule 3 a plan may make in trying small sets.
 // The share is its own, so that neither pricing nor the searches can use it up.
@@ -14,12 +15,12 @@ const smallWork = 25_000_000
 
 // few returns a set of at most smallSet upgrades that moves variable at out of
 // an exposure, that rule 3 allows to be added to the moves made and that the
-// slots left fit, or nil: a set of one or two before any of three.
+// slots left fit, or nil: a set of one or two before any larger one.
 func (b *board) few(u *unit, at int) []step {
 	a := &u.a
 	v := &a.shape.vars[at]
 	base := len(a.moved)
-	for size := 2; size <= smallSet; size++ {
+	for _, size := range [...]int{2, smallSet} {
 		for to := len(v.state.releases) - 1; to >= v.move.next && b.small.left > 0; to-- {
 			if v.state.releases[to].Yanked || !v.closes(to) {
 				continue

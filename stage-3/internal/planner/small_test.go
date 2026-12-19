@@ -2,6 +2,7 @@ package planner
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"testing"
@@ -59,9 +60,75 @@ func sparse(r *rand.Rand) Input {
 	return in
 }
 
-// left counts, directly from the input, the exposures that one upgrade or a pair
-// of them could still close after the plan.
-func left(in Input, plan []Upgrade) (singles, pairs int) {
+// broken returns the package that would have to move for a requirement broken
+// by the upgrades to hold, and whether any requirement is broken. The name is
+// empty when no move can mend it.
+func broken(in Input, d Deployment, up map[version.Package]version.Version) (version.Package, bool) {
+	judge := referee{in}
+	at := func(p version.Package) (version.Version, bool) {
+		if v, moved := up[p]; moved {
+			return v, true
+		}
+		v, runs := d.Packages[p]
+		return v, runs
+	}
+	for p := range d.Packages {
+		v, _ := at(p)
+		release, _ := judge.release(p, v)
+		_, mine := up[p]
+		for _, req := range release.Requires {
+			held, runs := at(req.Package)
+			_, theirs := up[req.Package]
+			if !mine && !theirs || runs && req.Range.Contains(held) {
+				continue
+			}
+			switch {
+			case runs && !theirs:
+				return req.Package, true
+			case !mine:
+				return p, true
+			}
+			return version.Package{}, true
+		}
+	}
+	return version.Package{}, false
+}
+
+// joins reports whether the upgrades, with at most more others that mend what
+// they break, keep rule 3 and fit the slots that the plan has not taken. The
+// packages in fixed, which the plan moves, cannot move again.
+func joins(in Input, d Deployment, up, fixed map[version.Package]version.Version, taken map[string]bool, more int) bool {
+	other, any := broken(in, d, up)
+	if !any {
+		cost := 0
+		for p, v := range up {
+			if !taken[slotName(d.ID, p, v)] {
+				cost++
+			}
+		}
+		return int64(len(taken)+cost) <= in.Slots
+	}
+	if _, moved := fixed[other]; moved || more == 0 || other.Name == "" {
+		return false
+	}
+	for _, v := range (referee{in}).targets(d, other) {
+		up[other] = v
+		done := joins(in, d, up, fixed, taken, more-1)
+		delete(up, other)
+		if done {
+			return true
+		}
+	}
+	return false
+}
+
+// judged is the size of set up to which the plan must leave none out.
+const judged = 4
+
+// left counts, directly from the input, the exposures that one upgrade, or a set
+// of up to four of them, could still close after the plan, by the size of the
+// smallest such set.
+func left(in Input, plan []Upgrade) (bySize [judged]int) {
 	judge := referee{in}
 	moved := map[string]map[version.Package]version.Version{}
 	taken := map[string]bool{}
@@ -70,24 +137,7 @@ func left(in Input, plan []Upgrade) (singles, pairs int) {
 			moved[up.DeploymentID] = map[version.Package]version.Version{}
 		}
 		moved[up.DeploymentID][up.Package] = up.Version
-		taken[fmt.Sprint(up.Package, up.Version.Key())] = true
-	}
-	free := func(p version.Package, v version.Version) bool { return taken[fmt.Sprint(p, v.Key())] }
-	// A pair is only of packages that some release ties together.
-	tied := map[version.Package]map[version.Package]bool{}
-	tie := func(a, b version.Package) {
-		if tied[a] == nil {
-			tied[a] = map[version.Package]bool{}
-		}
-		tied[a][b] = true
-	}
-	for p, list := range in.Releases {
-		for _, r := range list {
-			for _, req := range r.Requires {
-				tie(p, req.Package)
-				tie(req.Package, p)
-			}
-		}
+		taken[slotName(up.DeploymentID, up.Package, up.Version)] = true
 	}
 	ranges := map[string][]version.Range{}
 	for _, a := range in.Advisories {
@@ -111,59 +161,36 @@ func left(in Input, plan []Upgrade) (singles, pairs int) {
 	}
 	for _, key := range order {
 		d, p := deployments[key.d], named[key.p]
-		up := moved[d.ID]
-		if up == nil {
-			up = map[version.Package]version.Version{}
-			moved[d.ID] = up
-		}
+		up := map[version.Package]version.Version{}
+		maps.Copy(up, moved[d.ID])
 		if _, done := up[p]; done {
 			continue
 		}
 		closes := func(v version.Version) bool {
 			return slices.ContainsFunc(open[key], func(a string) bool { return !version.Inside(v, ranges[a]) })
 		}
-		single, pair := false, false
-		for _, v := range judge.targets(d, p) {
-			if single || !closes(v) {
-				continue
-			}
-			cost := 0
-			if !free(p, v) {
-				cost = 1
-			}
-			up[p] = v
-			if int64(len(taken)+cost) <= in.Slots && judge.keeps(d, up) {
-				single = true
-			}
-			for q := range tied[p] {
-				if _, done := up[q]; done || single || pair {
+		// The plan's own moves of the deployment stay as they are.
+		rest := d
+		rest.Packages = maps.Clone(d.Packages)
+		maps.Copy(rest.Packages, up)
+		added := map[version.Package]version.Version{}
+	sizes:
+		for size := 1; size <= judged; size++ {
+			for _, v := range judge.targets(d, p) {
+				if !closes(v) {
 					continue
 				}
-				if _, runs := d.Packages[q]; !runs {
-					continue
+				added[p] = v
+				done := joins(in, rest, added, up, taken, size-1)
+				delete(added, p)
+				if done {
+					bySize[size-1]++
+					break sizes
 				}
-				for _, w := range judge.targets(d, q) {
-					both := cost
-					if !free(q, w) {
-						both++
-					}
-					up[q] = w
-					if int64(len(taken)+both) <= in.Slots && judge.keeps(d, up) {
-						pair = true
-						break
-					}
-				}
-				delete(up, q)
 			}
-			delete(up, p)
-		}
-		if single {
-			singles++
-		} else if pair {
-			pairs++
 		}
 	}
-	return singles, pairs
+	return bySize
 }
 
 func TestNoSmallSetIsLeftAtFullVolume(t *testing.T) {
@@ -173,10 +200,10 @@ func TestNoSmallSetIsLeftAtFullVolume(t *testing.T) {
 	for seed := range uint64(2) {
 		in := sparse(rand.New(rand.NewPCG(seed, 38)))
 		plan := Plan(in)
-		singles, pairs := left(in, plan)
-		t.Logf("seed %d: %d exposures, %d upgrades; left open: %d by one upgrade, %d by two", seed, len(in.Exposures), len(plan), singles, pairs)
-		if singles > 0 || pairs > 0 {
-			t.Errorf("seed %d: the plan leaves %d exposures one upgrade would close and %d a pair would", seed, singles, pairs)
+		missed := left(in, plan)
+		t.Logf("seed %d: %d upgrades; exposures left that sets of 1 to %d upgrades would close: %v", seed, len(plan), judged, missed)
+		if missed != [judged]int{} {
+			t.Errorf("seed %d: the plan leaves small sets out, by size %v", seed, missed)
 		}
 	}
 }
