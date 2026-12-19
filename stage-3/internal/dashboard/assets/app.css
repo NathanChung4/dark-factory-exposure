@@ -115,6 +115,8 @@ th { color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
 tr.exploited td:first-child { box-shadow: inset 0.25rem 0 var(--danger); }
 tr.overdue td:first-child { box-shadow: inset 0.25rem 0 var(--warn); }
 
+.via { display: block; color: var(--muted); font-size: 0.85rem; }
+
 .when { display: block; color: var(--muted); font-size: 0.85rem; white-space: nowrap; }
 .when.late { color: var(--warn); font-weight: 600; }
 

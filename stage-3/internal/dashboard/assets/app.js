@@ -132,12 +132,26 @@ function row(exposure, today) {
   tr.append(
     cell("deployment", text(exposure.deployment_id)),
     cell("advisory", text(exposure.advisory_id)),
-    cell("package", text(`${exposure.ecosystem} ${exposure.package}`, `${name}-package`)),
+    cell(
+      "package",
+      text(`${exposure.ecosystem} ${exposure.package}`, `${name}-package`),
+      text(broughtIn(exposure), `${name}-via`, "via"),
+    ),
     cell("version", text(exposure.version, `${name}-version`)),
     cell("due", text(String(exposure.fix_by), `${name}-due`), text(due, null, late > 0 ? "when late" : "when")),
     cell("state", text(state, `${name}-state`, `badge ${state}`)),
   );
   return tr;
+}
+
+// broughtIn says which top-level packages bring the exposure's package in. A
+// package nothing requires is its own, and packages that only require each
+// other have none.
+function broughtIn({ via, package: name }) {
+  if (via.includes(name)) {
+    return "top-level";
+  }
+  return via.length > 0 ? `brought in by ${via.join(", ")}` : "brought in by no top-level package";
 }
 
 function days(count) {
