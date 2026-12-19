@@ -269,3 +269,36 @@ def test_a_document_the_service_did_not_produce(svc, history):
                 f"[{text}]", json.dumps(fleet())):
         refused(svc.send("POST", "/_test/import", raw=raw), 422, "validation_failed")
     still_true(svc, history)
+
+
+@pytest.mark.parametrize("seed", (4500, 4501))
+def test_the_memory_of_plans_survives(svc, seed):                           # D49
+    """A plan may use earlier plans and what the scans said since. The same requests again,
+    with kills, exports and imports between them, get the same plans word for word."""
+    sent, plain_post = [], svc.post
+
+    def keep(path, token, body=None, key=None, raw=None):
+        answer = plain_post(path, token, body, key, raw)
+        sent.append((path, token, body, answer))
+        return answer
+    svc.post = keep
+    played = Play(svc, seed, count=20, slots=(2, 4, 6), rules=False)
+    played.play(30, compare=False)
+    plans = [a for path, _, _, a in sent if path == "/plans"]
+    assert sum(len(a.json()["plan"]["upgrades"]) for a in plans) > 60
+    ok(svc.reset(played.body), 204)
+    made = 0
+    for path, token, body, first in sent:
+        again = plain_post(path, token, body)
+        assert (again.status_code, again.content) == (first.status_code, first.content), (
+            f"{path} on day {body['day']}, after {made} plans")
+        if path == "/plans":
+            made += 1
+            if made % 9 == 4:
+                kill_and_start()
+                svc.reconnect()
+            if made % 4 == 2:
+                document = ok(svc.get("/_test/export"))
+                ok(svc.reset(fleet()), 204)
+                ok(svc.send("POST", "/_test/import", raw=json.dumps(document, sort_keys=True)),
+                   204)

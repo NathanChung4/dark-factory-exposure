@@ -1,11 +1,19 @@
-# Stage 3 requirements ledger
+# Stage 4 requirements ledger
 
-280 requirements, each with the sentence it comes from: 133 of the stage 1 specification, §1 to
-§14, 90 of stage 2 and 57 of stage 3. 278 have a check here; the other two say why not. Section `1.3` is rule 3
-of §1. All checks of stages 1 and 2 run against this service too.
-Rows 11 and 181 are rule 4 as it was: row 245 replaces them, and their checks follow it.
+342 requirements, each with the sentence it comes from: 133 of the stage 1 specification, §1 to
+§14, 90 of stage 2, 57 of stage 3 and 62 of stage 4. All but two have a check here; those two say
+why not. Section `1.3` is rule 3 of §1. All checks of stages 1 to 3 run against this service too.
 
-Run everything against a container built from a commit: `stage-3/tests/spec/run.sh [commit]`.
+Rows that a later stage restates, whose checks follow the later text:
+- 11 and 181, rule 4: row 245, and from stage 4 without accepted exposures.
+- 12, 88 and 92, opening and fix-by days: by moment, and by the severity of the day read (rows 299 to
+  309). `test_s09_exposures` still holds, because without amendments or late scans nothing moves.
+- 28, `stale_time`: still the rule for all but scans, which may be 14 days late (rows 310 to 314).
+- 94 and 259, `overdue`, and 108, the weight: not while the exposure is accepted (rows 330, 331).
+- 254 and 255, a past day: "as it is known now". `test_every_day_is_shown_as_it_was_shown_then` now
+  plays without late scans and `since`, and `test_s43_known` with them.
+
+Run everything against a container built from a commit: `stage-4/tests/spec/run.sh [commit]`.
 The whole quarters take most of the time; `run.sh HEAD -k "not quarter"` leaves them out.
 The quarters print their scores after the run, the export and import of
 54,000 scans their times.
@@ -13,15 +21,15 @@ Or against a service that is already up, with `CONTAINER` naming the container t
 checks may kill:
 
 ```
-BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-3/tests/spec
+BASE_URL=http://127.0.0.1:<port> CONTAINER=<name> python -m pytest -q stage-4/tests/spec
 ```
 
 Every check goes through `support.Service`, which holds each answer to the 1 s limit of §2
 (10 s for reset and import) and each refusal to the error shape of §4. `model.py` is an
-independent model of exposures, weights, slots, yanks, freezes, requirements, the rules of a plan
-and every earlier day, and
-`versions.py` an independent implementation of the four version orders. The upgrade checks build
-the stage 1 service from the folder beside this stage's; the browser checks need Playwright's
+independent model of exposures, weights, slots, yanks, freezes, requirements, the rules of a plan,
+accepted risk and every earlier day as known on any later one, worked out anew from the moments of
+the accepted requests, and `versions.py` an independent implementation of the four version orders. The upgrade checks build
+the services of stages 1 to 3 from the folders beside this stage's; the browser checks need Playwright's
 Chromium. The run ends with its slowest request.
 
 | # | § | Requirement | Covered by |
@@ -311,10 +319,73 @@ Chromium. The run ends with its slowest request.
 | 278 | Starting policy (3) | When a walk adds nothing, take the first exposure on the list that a set of upgrades of its deployment, which rule 3 allows to be added to the plan together, would close | `test_s14_starting_policy::test_the_heaviest_set_first`<br>`test_s14_starting_policy::test_a_set_only_when_a_walk_adds_nothing`<br>`test_s14_starting_policy::test_random_fleets` |
 | 279 | Starting policy (3) | add such a set with the fewest upgrades and walk again | `test_s14_starting_policy::test_the_fewest_upgrades`<br>`test_s14_starting_policy::test_random_fleets`<br>`test_s34_tangled::test_the_policy_takes_the_fewest_of_dense_requirements` |
 | 280 | Starting policy (3) | Stop when there is none. | `test_s14_starting_policy::test_random_fleets`<br>`test_quarters::test_default_quarter` |
+| 281 | Amendments | POST /advisories/{advisory_id}/amendments (feed) → 200 {"advisory": {...}} | `test_s40_advisories::test_either_field_or_both`<br>`test_s04_contract::test_writes_by_caller` |
+| 282 | Amendments | POST /advisories/{advisory_id}/withdrawal (feed) → 200 {"advisory": {...}} | `test_s40_advisories::test_a_withdrawal`<br>`test_s04_contract::test_writes_by_caller` |
+| 283 | Amendments | An amendment carries `day` and at least one of `ranges` and `severity` | `test_s40_advisories::test_either_field_or_both`<br>`test_s40_advisories::test_what_an_amendment_may_hold` |
+| 284 | Amendments | each as in §7 | `test_s06_bodies::test_bad_fields`<br>`test_s40_advisories::test_ranges_in_the_advisorys_ecosystem`<br>`test_s40_advisories::test_ten_ranges_and_both_ends_of_severity` |
+| 285 | Amendments | From then on, the advisory has the new values. | `test_s40_advisories::test_either_field_or_both`<br>`test_s41_moments::test_an_amendment_opens_and_closes`<br>`test_s41_moments::test_random_moments` |
+| 286 | Amendments | A withdrawal carries `day` only. | `test_s40_advisories::test_what_an_amendment_may_hold`<br>`test_s06_bodies::test_bodies_that_are_not_the_named_object` |
+| 287 | Amendments | From then on, the advisory exposes nothing. | `test_s40_advisories::test_a_withdrawal`<br>`test_s41_moments::test_a_withdrawal_closes_for_good` |
+| 288 | Amendments | Both take an `Idempotency-Key` as in §12. | `test_s40_advisories::test_retries`<br>`test_s40_advisories::test_rivals`<br>`test_s12_retries::test_key_lengths`<br>`test_s12_retries::test_fifty_copies_at_once` |
+| 289 | Amendments | Amending, withdrawing or flagging (§7) a withdrawn advisory is `409 withdrawn`. | `test_s40_advisories::test_nothing_more_on_a_withdrawn_advisory`<br>`test_s04_contract::test_first_failure_is_the_response`<br>`test_s12_retries::test_fifty_rivals_one_wins` |
+| 290 | Amendments | The advisory record shows its current `ranges` and `severity` | `test_s40_advisories::test_either_field_or_both`<br>`test_s41_moments::test_random_moments`<br>`test_s02_limits::test_full_volume` |
+| 291 | Amendments | and always carries `amended_day` (the day of its last amendment, or `null`) | `test_s40_advisories::test_every_record_carries_both_days`<br>`test_s40_advisories::test_either_field_or_both`<br>`test_s25_upgrade::test_everything_is_there` |
+| 292 | Amendments | and `withdrawn_day` (or `null`) | `test_s40_advisories::test_every_record_carries_both_days`<br>`test_s40_advisories::test_a_withdrawal`<br>`test_s25_upgrade::test_everything_is_there` |
+| 293 | Exploits | A flag may carry `since`: the day from which the advisory has been exploited | `test_s40_advisories::test_since` |
+| 294 | Exploits | an integer from 0 to the flag's `day` | `test_s40_advisories::test_since_out_of_bounds`<br>`test_s40_advisories::test_since_day_0`<br>`test_s06_bodies::test_bad_fields` |
+| 295 | Exploits | Anything else is `422 validation_failed`. | `test_s40_advisories::test_since_out_of_bounds`<br>`test_s06_bodies::test_bad_fields` |
+| 296 | Exploits | A `since` earlier than the advisory's `published_day` is `409 before_publication`. | `test_s40_advisories::test_since`<br>`test_s40_advisories::test_since_out_of_bounds`<br>`test_s04_contract::test_first_failure_is_the_response` |
+| 297 | Exploits | The advisory's `exploited_day` becomes `since` | `test_s40_advisories::test_since`<br>`test_s41_moments::test_exploited_since_earlier_days` |
+| 298 | Exploits | without it, the flag's `day`, as in §7 | `test_s40_advisories::test_every_record_carries_both_days`<br>`test_s06_bodies::test_advisory_round_trip` |
+| 299 | Moments | Requests are ordered by `day`, and requests with the same `day` by the order the service accepted them. | `test_s41_moments::test_every_scan_of_a_day_counts`<br>`test_s41_moments::test_a_late_scan_comes_after_every_request_of_its_day`<br>`test_s41_moments::test_random_moments` |
+| 300 | Moments | A deployment runs, at a moment, what its last scan up to that moment reported. | `test_s41_moments::test_a_late_scan_between_two_others`<br>`test_s41_moments::test_a_late_scan_after_those_of_its_day_before_those_of_the_next`<br>`test_s41_moments::test_random_moments` |
+| 301 | Moments | An advisory has, at a moment, the `ranges` and `severity` of its last amendment up to that moment, or those it was published with. | `test_s41_moments::test_a_late_scan_under_the_ranges_of_its_day`<br>`test_s41_moments::test_fix_by_follows_the_severity_of_the_day_read`<br>`test_s41_moments::test_random_moments` |
+| 302 | Moments | It covers nothing before its publication | `test_s41_moments::test_a_late_scan_before_the_publication` |
+| 303 | Moments | or after its withdrawal | `test_s41_moments::test_a_withdrawal_closes_for_good`<br>`test_s41_moments::test_opened_and_withdrawn_on_one_day` |
+| 304 | Moments | An exposure of a deployment to an advisory runs from the moment rule 2 starts to hold until the moment it stops. | `test_s41_moments::test_an_amendment_opens_and_closes`<br>`test_s41_moments::test_an_amendment_that_still_covers`<br>`test_s41_moments::test_closed_and_opened_again_by_amendments_of_one_day`<br>`test_s41_moments::test_a_late_scan_joins_two`<br>`test_s41_moments::test_random_moments` |
+| 305 | Moments | Its `opened_day` is the day of its first moment. | `test_s41_moments::test_a_late_scan_before_the_first`<br>`test_s41_moments::test_every_scan_of_a_day_counts`<br>`test_s41_moments::test_random_moments` |
+| 306 | Moments | Rule 5 becomes: an exposure's `fix_by` is its `opened_day` plus the days §9 gives for the advisory's `severity` on the day read | `test_s41_moments::test_fix_by_follows_the_severity_of_the_day_read`<br>`test_s41_moments::test_fix_by_moves_across_today`<br>`test_s41_moments::test_the_last_day_is_not_overdue` |
+| 307 | Moments | the highest accepted `day`, or `as_of` | `test_s41_moments::test_fix_by_moves_across_today`<br>`test_s41_moments::test_fix_by_follows_the_severity_of_the_day_read` |
+| 308 | Moments | An open exposure is one that holds now. | `test_s41_moments::test_random_moments`<br>`test_s44_acceptances::test_not_exposed` |
+| 309 | Moments | "Reading the past" shows each day as it is known now, including what a late scan received afterwards says about it. | `test_s41_moments::test_a_late_scan_between_two_others`<br>`test_s42_late_scans::test_past_days_of_everyone`<br>`test_s41_moments::test_the_package_and_via_after_a_late_scan`<br>`test_s41_moments::test_random_fleets` |
+| 310 | Late scans | A scan's `day` may be up to 14 lower than the highest accepted `day`. | `test_s42_late_scans::test_fourteen_days_and_not_fifteen`<br>`test_s42_late_scans::test_before_day_fourteen`<br>`test_s42_late_scans::test_every_day_of_the_fifteen`<br>`test_s42_late_scans::test_days_far_apart` |
+| 311 | Late scans | Any lower is `409 stale_time`. | `test_s42_late_scans::test_fourteen_days_and_not_fifteen`<br>`test_s04_contract::test_first_failure_is_the_response` |
+| 312 | Late scans | Every other request keeps §3's rule. | `test_s42_late_scans::test_every_other_request_keeps_its_rule`<br>`test_s06_bodies::test_days_never_go_back` |
+| 313 | Late scans | A scan with a lower `day` than another scan of the same deployment changes what that deployment runs only until the later scan. | `test_s42_late_scans::test_the_answer_shows_what_runs_now`<br>`test_s41_moments::test_a_late_scan_between_two_others`<br>`test_s42_late_scans::test_many_at_once` |
+| 314 | Late scans | `last_scan_day` is the highest `day` among the deployment's scans. | `test_s42_late_scans::test_the_answer_shows_what_runs_now`<br>`test_s42_late_scans::test_every_day_of_the_fifteen` |
+| 315 | Known | `GET /exposures` and `GET /summary` also accept `known` together with `as_of` | `test_s43_known::test_from_as_of_to_the_highest_day`<br>`test_s43_known::test_every_day_as_it_was_known_at_the_end_of_every_day` |
+| 316 | Known | a day from `as_of` up to the highest accepted `day` | `test_s43_known::test_from_as_of_to_the_highest_day`<br>`test_s43_known::test_the_highest_day_known_is_as_of_alone` |
+| 317 | Known | Anything else, or `known` without `as_of`, is `422 validation_failed` | `test_s43_known::test_from_as_of_to_the_highest_day` |
+| 318 | Known | checked after `as_of` | `test_s43_known::test_the_other_checks_come_first` |
+| 319 | Known | With `known`, the response shows day `as_of` as the service knew it at the end of day `known` | `test_s43_known::test_every_day_as_it_was_known_at_the_end_of_every_day`<br>`test_s43_known::test_everything_learned_later`<br>`test_s43_known::test_pages_of_what_was_known`<br>`test_s02_limits::test_what_was_known_at_full_volume` |
+| 320 | Known | as if the only requests made were those it accepted before it first accepted a request with a `day` greater than `known` | `test_s43_known::test_any_request_of_a_later_day_ends_it`<br>`test_s43_known::test_a_refused_request_ends_nothing`<br>`test_s43_known::test_a_late_scan_was_not_known`<br>`test_s43_known::test_days_after_the_last_request_known` |
+| 321 | Accepted risk | POST /acceptances, team (own deployments), ops | `test_s44_acceptances::test_the_answer`<br>`test_s44_acceptances::test_not_found`<br>`test_s04_contract::test_writes_by_caller` |
+| 322 | Accepted risk | → 201 {"acceptance": {"deployment_id": "d1", "advisory_id": "A1", "from": 12, "until": 40}} | `test_s44_acceptances::test_the_answer` |
+| 323 | Accepted risk | `until` is a day, at least `day`. | `test_s44_acceptances::test_the_body`<br>`test_s06_bodies::test_bad_fields` |
+| 324 | Accepted risk | An unknown deployment, or another team's to a team, is `404 not_found`. | `test_s44_acceptances::test_not_found`<br>`test_s04_contract::test_first_failure_is_the_response` |
+| 325 | Accepted risk | An advisory to which the deployment has no open exposure, including an unknown one, is `409 not_exposed`. | `test_s44_acceptances::test_not_exposed`<br>`test_s44_acceptances::test_exposures_that_a_late_scan_or_an_amendment_made`<br>`test_s04_contract::test_first_failure_is_the_response` |
+| 326 | Accepted risk | An acceptance is idempotent as in §12. | `test_s44_acceptances::test_retries`<br>`test_s44_acceptances::test_many_at_once`<br>`test_s12_retries::test_a_repeat_returns_the_first_response` |
+| 327 | Accepted risk | An exposure is **accepted** on a day when an acceptance of its deployment and advisory has `from` at most that day and `until` at least that day. | `test_s44_acceptances::test_the_first_and_the_last_day`<br>`test_s44_acceptances::test_one_that_closes_and_opens_again` |
+| 328 | Accepted risk | Every exposure record carries `accepted_until`: the highest `until` among the acceptances covering the day read | `test_s44_acceptances::test_overlaps`<br>`test_s44_acceptances::test_a_shorter_one_after_a_longer_one`<br>`test_s41_moments::test_random_moments` |
+| 329 | Accepted risk | or `null` | `test_s44_acceptances::test_the_first_and_the_last_day`<br>`test_s44_acceptances::test_overlaps` |
+| 330 | Accepted risk | On a day it is accepted, an exposure is not `overdue` | `test_s44_acceptances::test_the_first_and_the_last_day`<br>`test_s44_acceptances::test_the_summary_counts` |
+| 331 | Accepted risk | and its weight (§11) is 0 | `test_s44_acceptances::test_the_first_and_the_last_day`<br>`test_s44_acceptances::test_the_summary_counts` |
+| 332 | Accepted risk | Rule 4 does not count an exposure accepted on the plan's day. | `test_s44_acceptances::test_rule_4_does_not_count_accepted_ones`<br>`test_s44_acceptances::test_one_of_two_accepted`<br>`test_s32_sets::test_random_fleets` |
+| 333 | Failed upgrades | A team may fail to carry out an upgrade of a plan. The deployment then runs what it ran before | `test_s10_plans::test_a_plan_changes_nothing_but_the_day`<br>`test_s10_plans::test_random_fleets_match_the_model`<br>`test_quarters::test_default_quarter` |
+| 334 | Failed upgrades | and the scanner reports a change only when there is one (§8) | `test_quarters::test_default_quarter` |
+| 335 | Upgrades (4) | `POST /_test/import` also accepts a document exported by the stage-3 service. | `test_s25_upgrade::test_everything_is_there`<br>`test_s25_upgrade::test_a_fresh_service`<br>`test_s27_altered::test_the_same_document_written_anew` |
+| 336 | Upgrades (4) | Its advisories were never amended or withdrawn | `test_s25_upgrade::test_everything_is_there` |
+| 337 | Upgrades (4) | there are no acceptances | `test_s25_upgrade::test_everything_is_there`<br>`test_s25_upgrade::test_the_feed_goes_on_from_before` |
+| 338 | Upgrades (4) | and the quarter continues from where the export left it | `test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_the_feed_goes_on_from_before`<br>`test_s25_upgrade::test_an_earlier_quarter_ends_here` |
+| 339 | Upgrades (4) | A response completed before the export is repeated exactly as it was. | `test_s25_upgrade::test_answers_from_before_are_repeated_byte_for_byte` |
+| 340 | Upgrades (4) | After such an import, a scan dated before the highest `day` the document records is `409 stale_time` | `test_s25_upgrade::test_no_scan_before_the_highest_day_of_the_document`<br>`test_s25_upgrade::test_through_every_stage` |
+| 341 | Upgrades (4) | and `known` must also be at least that day; earlier is `422 validation_failed` | `test_s25_upgrade::test_as_of_starts_at_the_highest_day_of_the_document`<br>`test_s25_upgrade::test_the_quarter_goes_on`<br>`test_s25_upgrade::test_through_every_stage` |
+| 342 | Starting policy (4) | The policy of stage 3 applies, with every open exposure accepted on the plan's day left off the list. | `test_s44_acceptances::test_the_starting_policy_leaves_them_off`<br>`test_s14_starting_policy::test_random_fleets`<br>`test_quarters::test_default_quarter` |
 
 ## Decisions where the text leaves room
 
-Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D38 for stage 3.
+Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D38 for stage 3, D39 to D49
+for stage 4.
 
 - D1. Once the caller is known and allowed, the first response with a valid key is stored whatever it was, including a 404 for a path id and a 422 for the body. A repeat with the same path and body returns it. A stored key on another path or body is checked in §4 order: path ids, body, then `409 idempotency_key_reuse`. 401 and 403 store nothing. A missing or invalid key is a 422 at the body step and stores nothing. Checks: `test_refusals_are_repeated_after_the_cause_is_gone`, `test_a_401_or_403_uses_no_key`, `test_key_lengths`.
 - D2. "The same body" means equal JSON values: member order and whitespace do not matter. Bodies that do not parse compare by bytes. Check: `test_a_repeat_returns_the_first_response`.
@@ -354,6 +425,17 @@ Made by the coordinator: D1 to D11 for stage 1, D12 to D22 for stage 2, D23 to D
 - D36. With 50 reads in flight: "Plans: under 1 s, as the specification says. Aim for 850 ms or less on the worst fleets, so that a slower machine has room. Reads during a plan: at most 300 ms. Reads with no plan running: no slower than before `057f132`." The second replaces an earlier target of 100 ms, which was the coordinator's own: §2 asks for 1 s. The checks allow reads 300 ms beyond the test client's own delay, and print the plan's time for the aim of 850 ms. The last point compares two commits, so it is measured beside the suite. Checks: `test_every_deployment_runs_its_own_versions`, `test_the_slowest_kinds_of_fleet`.
 - D37. For fleets found by a new search: "a fleet rejects the commit if its plan takes 1 s or more with 50 reads in flight, or over 750 ms alone. 600 ms remains the aim and the bar for the known lists." The lists are the reviewer's; the fleets of these checks are others of the same kinds, so 750 ms is their limit, and the times are printed for the aim. Checks: `test_every_deployment_runs_its_own_versions`, `test_the_slowest_kinds_of_fleet`.
 - D38. On "sets of up to 12 packages with up to 12 releases each" (D35), two readings: the size of the set counts, or that of the deployments' package lists. Decided: "the literal reading: the size of the set counts." Amended, for packages with up to 12 releases each, in fleets of any size: "Sets of up to four: a miss rejects the commit. Sets of five to twelve where package lists hold more than 12 packages: a miss is a known departure, reported with the counts found and a note that they were only sampled. Package lists of up to 12 packages: every set size must still be found." "At 80 releases a missed pair is reported, not failed"; a missed single upgrade still fails. Sets of five are sampled on every tenth deployment of three fleets, those of six to twelve not at all: an exact search takes too long. Checks: `test_the_smallest_sets_are_found_first`, `test_sets_of_five_are_sampled`, `test_dense_requirements_on_many_deployments`, `test_the_smallest_sets_among_many_releases`.
+- D39. State checks of a flag: `withdrawn`, then `already_exploited`, then `before_publication`. An amendment and a withdrawal have only `withdrawn`. All come after the key and `stale_time`. Publishing the id of a withdrawn advisory is `already_exists`. Checks: `test_nothing_more_on_a_withdrawn_advisory`, `test_since_out_of_bounds`, `test_first_failure_is_the_response`.
+- D40. `since`, `ranges` or `severity` given as `null` is 422, and so is `since` above `day`. An amendment with neither `ranges` nor `severity`, or with any other field, is 422. Amended ranges are read in the advisory's ecosystem and shown as given. One that repeats the present values is accepted and sets `amended_day`. Checks: `test_what_an_amendment_may_hold`, `test_the_values_it_has_already`, `test_ranges_in_the_advisorys_ecosystem`, `test_bad_fields`.
+- D41. The lowest day of a scan is the highest accepted day minus 14, included. The highest day never falls. The answer shows what the deployment runs now. `unknown_release` asks whether the version is released when the request arrives. `GET /deployments/{id}?as_of=` includes late scans. Checks: `test_fourteen_days_and_not_fifteen`, `test_the_answer_shows_what_runs_now`, `test_a_release_later_than_the_scan`.
+- D42. A late scan of a day comes after every request of that day accepted before it, so every scan of a day matters. `opened_day` is worked out again from the first scan. An amendment under which the version stays covered does not reopen the exposure; one that stops covering it closes it. Checks: `test_a_late_scan_comes_after_every_request_of_its_day`, `test_every_scan_of_a_day_counts`, `test_an_amendment_that_still_covers`, `test_random_moments`.
+- D43. `fix_by`, `overdue` and weight use the severity at the end of the day read. Checks: `test_fix_by_follows_the_severity_of_the_day_read`, `test_fix_by_moves_across_today`.
+- D44. `known` is a cut in the order of acceptance, before the first accepted request of any kind with a higher `day`. `as_of` may be a day after the last request before the cut. `known` equal to the highest accepted day gives the same as `as_of` alone. It is read like `as_of`. `GET /deployments/{id}` treats it as any other parameter it does not know. Checks: `test_any_request_of_a_later_day_ends_it`, `test_days_after_the_last_request_known`, `test_the_highest_day_known_is_as_of_alone`, `test_a_deployment_takes_no_known`.
+- D45. A document from stage 1, 2 or 3 sets a lower bound for scans (409) and `known` (422): the highest day in it. The lower bound on `as_of` (D28) is separate. All survive a later export, import and restart. Checks: `test_no_scan_before_the_highest_day_of_the_document`, `test_as_of_starts_at_the_highest_day_of_the_document`, `test_through_every_stage`.
+- D46. An acceptance has exactly its four fields. The 404 of its deployment comes after the key and `stale_time`, then `not_exposed`. Feed and scanner get 403. An exposure already accepted can be accepted again, with any `until`. An acceptance also covers an exposure that closes and opens again. Checks: `test_the_body`, `test_not_found`, `test_a_shorter_one_after_a_longer_one`, `test_one_that_closes_and_opens_again`.
+- D47. `open_exposures` and `exploited_open` count accepted exposures too. `overdue` does not, and they add 0 to `risk`. Check: `test_the_summary_counts`.
+- D48. Every advisory record has `amended_day` and `withdrawn_day`, also in the answer to its publication. Answers completed before an import stay byte for byte as they were. Checks: `test_every_record_carries_both_days`, `test_answers_from_before_are_repeated_byte_for_byte`.
+- D49. The bars of D35 to D38 for speed and for sets stay, and the same gaps stay known. A plan may use earlier plans and what the scans said since; the same history gives the same plan, also after an export, an import and a restart. Checks: `test_s34_tangled.py`, `test_the_memory_of_plans_survives`.
 - §14 is not a requirement on the service. `EXPOSURE_POLICY=starting` makes it plan with that policy, and the checks start such a container from the same image.
 
 ## Open readings

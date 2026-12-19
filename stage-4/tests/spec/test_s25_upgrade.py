@@ -82,10 +82,13 @@ def moved(old, svc):
         "stale": ("/plans", OPS, {"day": 0, "slots": 3}),
         "planned": ("/plans", OPS, {"day": day + 1, "slots": 4}),
         # refused there, and good here if it were not a repeat
-        "requires": ("/releases", "feed-2", {"package": "more", "version": "1.0.0",
-                                             "day": day + 1, "requires": []}),
+        "since": ("/advisories/A1/exploited", "feed-2", {"day": day + 1, "since": day}),
     }
     statuses = [201, 201, 200, 200, 200, 200, 201, 409, 404, 409, 409, 422]
+    if old.stage < 3:
+        requests["requires"] = ("/releases", "feed-2", {"package": "more", "version": "1.0.0",
+                                                        "day": day + 1, "requires": []})
+        statuses.append(422)
     if old.stage >= 2:
         requests["yank"] = ("/yanks", "feed-2", {"package": "kept", "version": "1.0.0",
                                                  "day": day + 1})
@@ -307,6 +310,33 @@ def test_the_feed_goes_on_from_before(moved):
     played.compare_records()
     for known in (day, day + 1):
         played.compare_past(range(day, known + 1), known=known)
+
+
+def test_through_every_stage(stage_1, stage_2, stage_3, svc):
+    """A fleet exported by stage 1 on day 5, by stage 2 on day 8 and by stage 3 on day 12:
+    `as_of` starts at day 8, where stage 3 took over (D28), and scans and `known` at day 12."""
+    services = [Service(url) for url in (stage_1, stage_2, stage_3)]
+    ok(services[0].reset(fleet()), 204)
+    ok(services[0].post("/releases", FEED, {"package": "libz", "version": "1.0.0", "day": 0}), 201)
+    ok(services[0].post("/advisories", FEED, {
+        "advisory_id": "A1", "package": "libz", "ranges": [{"introduced": None, "fixed": None}],
+        "severity": 90, "likelihood": 1, "day": 0}), 201)
+    ok(services[0].post("/deployments/d1/scans", SCANNER, {
+        "day": 5, "packages": [{"package": "libz", "version": "1.0.0"}]}))
+    for before, after, day in zip(services, (*services[1:], svc), (None, 8, 12)):
+        if day:
+            ok(before.change("d2", day, criticality=2))
+        ok(after.send("POST", "/_test/import", body=ok(before.get("/_test/export"))), 204)
+    is_bound(svc, 12, 8)
+    ok(svc.change("d2", 13, criticality=1))
+    for then in (lambda: None, lambda: move(svc), lambda: kill_and_start() or svc.reconnect()):
+        then()
+        is_bound(svc, 12, 8)
+        refused(svc.scan("d2", {}, 11), 409, "stale_time")
+        ok(svc.scan("d2", {}, 12))
+        like(svc.exposures(as_of=8, known=12), [{"opened_day": 5, "fix_by": 12}])
+    for service in services:
+        service.close()
 
 
 def test_an_altered_document(moved):

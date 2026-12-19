@@ -62,7 +62,8 @@ def test_what_an_amendment_may_hold(published):                             # D4
                  {"severity": 60, "likelihood": 5}, {"severity": 60, "package": "libz"},
                  {"severity": 60, "ecosystem": "plain"}, {"severity": 60, "advisory_id": "A1"},
                  {"ranges": []}, {"ranges": FIRST["ranges"] * 11}, {"severity": 101}):
-        refused(svc.amend("A1", 5, **body), 422, "validation_failed")
+        refused(svc.post("/advisories/A1/amendments", FEED, {"day": 5, **body}), 422,
+                "validation_failed")
     for body in ({"day": 5, "severity": 1}, {"day": 5, "ranges": FIRST["ranges"]},
                  {"day": 5, "since": 3}, {}):
         refused(svc.post("/advisories/A1/withdrawal", FEED, body), 422, "validation_failed")
