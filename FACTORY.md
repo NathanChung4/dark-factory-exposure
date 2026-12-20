@@ -141,12 +141,13 @@ moved out of the seats' workspace first.
 
 Each case can be followed in `room.json` (times are UTC, December 19) and in the git history.
 
-**A service that could never restart (stage 4).** The provided checks passed. The Reviewer
-loaded the largest quarter the specification allows, killed the container, and watched it run
-out of memory reading its own journal. It never came back, so its data was out of reach. The
-Coordinator sent it back with a limit to meet, and Builder changed the journal to be read
-one record at a time (`675d744`). The same load then restarted in about 28 s, using 1,859 of
-3,072 MiB. *REJECT at 20:59, PASS at 21:30.*
+**A service that couldn't restart within its memory limit (stage 4).** This version passes all the
+provided checks; I ran them on it again afterwards. The Reviewer loaded the largest quarter the
+specification allows, killed the container and started it again with swap off. It ran out of its
+3 GiB reading its own journal and never became healthy. (With Docker's default swap it did come
+back.) The Coordinator sent it back with a limit to meet, and Builder changed the journal to be
+read one record at a time (`675d744`). In the accepted version, a restart at full volume takes
+about 28 s and 1,859 of 3,072 MiB, with swap off. *REJECT at 20:59, PASS at 21:30.*
 
 **The Reviewer overturned itself (stage 2).** It had passed the export, then noticed that its
 "full volume" was 12,100 scans when the specification allows 54,000. It withdrew its own PASS.
