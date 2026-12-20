@@ -181,7 +181,7 @@ Coordinator itself is the one that stops.
 ### Tokens
 
 The seats ran on a Claude Max subscription, so I paid nothing per token. This is what the same
-tokens cost at API list prices on December 19, 2026:
+tokens cost at API list prices on December 19, 2026, rounded to the dollar:
 
 | Seat | Output tokens | Cost at list price |
 |---|---|---|
