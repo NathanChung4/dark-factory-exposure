@@ -118,7 +118,7 @@ is the first text message in [`room.json`](room.json).
 |---|---|---|
 | **The Spec Tester works from the text, not the code** | Checks written from the code repeat the code's mistakes. The shipped checks are only a sample, so green there proves little. | A whole Opus seat: about $49 of the $198 |
 | **The Reviewer can't edit code** | A reviewer that can fix things starts to negotiate. This one can only show a failure. | Every fix takes another round |
-| **The Reviewer plants defects** | Checks that can't fail are worthless. It broke copies of the service on purpose to see whether the checks noticed. | Reviewer time. This wasn't in the mandate; the seat chose to do it |
+| **The Reviewer and Spec Tester plant defects** | Checks that can't fail are worthless. They broke copies of the service on purpose to see whether the checks noticed. | Time in both seats |
 | **Opus for judgment, Sonnet for code** | Planning, reading a specification and finding faults seemed the harder part. Builders get precise items and fast feedback. | Sonnet wrote more output than the three Opus seats together, for 31% of the cost |
 | **Two builders with file ownership** | One builder wrote all the product code in my first rehearsal. Owning files lets two work in one repository. | The Coordinator must plan who owns what |
 | **Handoffs carry the full text** | Seats don't share memory. "See above" loses requirements. | Longer messages |
@@ -148,6 +148,14 @@ specification allows, killed the container and started it again with swap off. I
 back.) The Coordinator sent it back with a limit to meet, and Builder changed the journal to be
 read one record at a time (`675d744`). In the accepted version, a restart at full volume takes
 about 28 s and 1,859 of 3,072 MiB, with swap off. *REJECT at 20:59, PASS at 21:30.*
+
+**Planted bugs: 50 of 53 caught, against 22 for the provided checks (stage 4).** The Spec Tester
+put one bug at a time into copies of the service to see whether its checks would notice. Its logs
+show 53 bugs, of which its checks caught 50; it judged that the other three break no rule. (Its
+room report says 49 of 52, a miscount by one.) After the run, I ran the provided checks on the
+same 53 bugs. They caught 22, all of them among the 50, and passed the two versions without a bug.
+The Spec Tester chose these bugs itself, so this compares the two sets of checks; it doesn't
+estimate how many bugs are left. *Reported at 21:40.*
 
 **The Reviewer overturned itself (stage 2).** It had passed the export, then noticed that its
 "full volume" was 12,100 scans when the specification allows 54,000. It withdrew its own PASS.
