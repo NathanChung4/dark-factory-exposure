@@ -1,7 +1,7 @@
 # The factory
 
 Five Claude Code seats share one Band Desktop room and one git repository. One seat plans,
-two build, one turns the specification into checks without reading the code, and one tries
+two build, one writes checks from the specification instead of from the code, and one tries
 to reject the result. A person sends the task once and then stays out.
 
 **What it did here:** four stages from one dispatch, in 8 h 45 min of stage time, for about
@@ -28,6 +28,19 @@ $198 of tokens at API list prices.
 
 All five run in Claude Code. Their complete instructions are in [`mandates/`](mandates/).
 Nothing in them names this track, so they can be pointed at a different problem unchanged.
+
+### Why I split it into five
+
+I wanted each agent to have a clear, specific scope: focus on its own task, and not deal with
+context or information it doesn't need.
+
+- I wanted a Coordinator to plan, assign and coordinate, and a Reviewer to accept or reject the
+  code. Neither of them writes any code.
+- I wanted a Spec Tester to turn the specification into checks without looking at the code.
+- I wanted two builders, for speed as well as for the coding itself.
+
+That was the aim. In the run, the Spec Tester did open the code during every stage, including to
+plant bugs in copies of it and see whether its checks would notice.
 
 ## How work moves
 
@@ -131,10 +144,11 @@ I ran the factory twice before the submitted run. None of that code was reused, 
 moved out of the seats' workspace first.
 
 - **Practice example, four stages, 23 minutes.** It worked, but one seat wrote all the product
-  code. I added Builder 2 and the rules on file ownership.
+  code. I realized two builders would be more effective than one, so I added Builder 2 and the
+  rules on file ownership.
 - **Stages 1 and 2 of this track, 93 minutes.** The Spec Tester found three replies slower
   than the limit, but the Reviewer never rejected anything: it wrote "PASS" and listed a gap.
-  I added this rule to its mandate: if any criterion, limit or check fails, the verdict is
+  I made it stricter by adding this rule to its mandate: if any criterion, limit or check fails, the verdict is
   REJECT. In the submitted run it rejected work at every stage.
 
 ## How it catches bad work
@@ -224,7 +238,7 @@ $69 more at the same prices. Checking and writing up the entry is not included.
 
 I sent no message, changed no file, and gave no hint, approval or instruction. The log shows
 "Stopped Coordinator" and "Resumed Coordinator" under my name. Before restarting it, I asked in
-the BAND Discord whether this was allowed. I had no answer when I went ahead.
+the BAND Discord whether this was allowed. No one answered.
 
 The band's final report says it doesn't know why the room stood still. The limit errors are in
 the log as `error` messages.

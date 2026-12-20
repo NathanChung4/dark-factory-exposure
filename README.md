@@ -9,6 +9,13 @@ Five coding agents in one Band Desktop room built this service from the four sta
 specifications. I sent one message, the dispatch. The band planned, built, tested, reviewed
 and rejected its own work until stage 4 was signed off.
 
+I used five agents because I wanted each one to have a clear, specific job and focus only on
+that: one plans, two build, one writes checks from the specification, and one accepts or
+rejects the work.
+
+To see whether its checks were any good, the band planted 53 bugs in copies of the stage 4
+service. Its own checks caught 50. The event's sample checks caught 22 of the same 53.
+
 ![The operations dashboard, showing made-up data from the event's simulator](docs/img/dashboard-desktop.png)
 
 ## Where to look
