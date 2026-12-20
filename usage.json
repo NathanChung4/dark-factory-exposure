@@ -1,0 +1,24 @@
+{
+  "workspace": "/Users/nathanchung/Projects/dark-factory",
+  "sessions": 5,
+  "models": {
+    "claude-opus-5-5": {
+      "input": 3510,
+      "cache_write": 6020932,
+      "cache_read": 301275759,
+      "output": 1433892,
+      "first": "2026-12-19T04:26:54.353Z",
+      "last": "2026-12-19T22:09:37.171Z",
+      "sessions": 3
+    },
+    "claude-sonnet-5-5": {
+      "input": 2816,
+      "cache_write": 4541100,
+      "cache_read": 269693294,
+      "output": 1611695,
+      "first": "2026-12-19T04:26:54.077Z",
+      "last": "2026-12-19T22:09:02.097Z",
+      "sessions": 2
+    }
+  }
+}
